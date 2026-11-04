@@ -16,6 +16,7 @@ public partial class App : Application
 {
     private SessionManager? _sessionManager;
     private BasketStore? _basketStore;
+    private TrayPersistence? _persistence; // null for test / tool runs
     private IngestService? _ingestService;
     private PetWindow? _petWindow;
 
@@ -41,7 +42,24 @@ public partial class App : Application
         };
 
         _sessionManager = new SessionManager();
-        _sessionManager.InitializeAndCleanStaleSessions();
+        _basketStore = new BasketStore();
+
+        // Normal runs keep the tray across restarts: restore BEFORE stale session folders are cleaned,
+        // so files from the previous session are moved into this one first. Test/tool runs never
+        // touch the user's tray manifest.
+        bool isToolRun = e.Args.Any(a =>
+            a.Equals("--full-test", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--self-test-m0", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--generate-icon", StringComparison.OrdinalIgnoreCase));
+        if (!isToolRun)
+        {
+            _persistence = new TrayPersistence(_sessionManager, _basketStore);
+            _persistence.Restore();
+            _persistence.Attach(); // manifest now points at this session
+        }
+        // Every run (tests included) protects folders the persisted tray still references.
+        var manifestReader = _persistence ?? new TrayPersistence(_sessionManager, new BasketStore());
+        _sessionManager.InitializeAndCleanStaleSessions(manifestReader.ReadReferencedSessionDirs());
 
         // Ensure pixel-art PokéBall .ico exists in Assets and auto-start on Windows boot is registered
         try
@@ -54,7 +72,6 @@ public partial class App : Application
         }
         catch { }
 
-        _basketStore = new BasketStore();
         _ingestService = new IngestService(_sessionManager, _basketStore);
 
         if (e.Args.Contains("--generate-icon", StringComparer.OrdinalIgnoreCase))
@@ -68,9 +85,23 @@ public partial class App : Application
         if (e.Args.Contains("--self-test-m0", StringComparer.OrdinalIgnoreCase) ||
             e.Args.Contains("--full-test", StringComparer.OrdinalIgnoreCase))
         {
-            await RunFullVerificationSuiteAsync(_sessionManager, _basketStore, _ingestService);
+            // The suite opens and closes real windows (PetWindow, DrawerWindow). With the default
+            // OnMainWindowClose the app would quietly shut down mid-suite when the test pet closes.
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            int exitCode = 0;
+            try
+            {
+                await RunFullVerificationSuiteAsync(_sessionManager, _basketStore, _ingestService);
+            }
+            catch (Exception ex)
+            {
+                // A crash inside the suite must still leave a report behind, and fail the run.
+                exitCode = 1;
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "full_test_report.txt"),
+                    $"=== POKETRAY TEST SUITE CRASHED ===\n{ex}\n", Encoding.UTF8);
+            }
             _sessionManager.CleanupCurrentSession();
-            Shutdown(0);
+            Shutdown(exitCode);
             return;
         }
 
@@ -91,14 +122,27 @@ public partial class App : Application
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
-        _sessionManager?.CleanupCurrentSession();
+        CleanupOnExit();
         base.OnSessionEnding(e);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _sessionManager?.CleanupCurrentSession();
+        CleanupOnExit();
         base.OnExit(e);
+    }
+
+    /// <summary>Keeps files still in the tray (persisted runs); wipes the session otherwise.</summary>
+    private void CleanupOnExit()
+    {
+        if (_persistence != null)
+        {
+            _persistence.CleanupOrphansOnExit();
+        }
+        else
+        {
+            _sessionManager?.CleanupCurrentSession();
+        }
     }
 
     private static void LogCrash(string source, Exception ex)
@@ -217,9 +261,12 @@ public partial class App : Application
 
             var copiedItems = store.Items.Where(i => i.DisplayName.StartsWith("laporan_sal", StringComparison.OrdinalIgnoreCase)).ToList();
             var copied1 = copiedItems.FirstOrDefault();
-            AssertCase("T04", "Explorer Copy drop + proteksi anti-duplikasi file yang sama (1 file saja, tidak ganda)",
-                copyCount1 == 1 && copyCount2 == 0 && copiedItems.Count == 1 && copied1 != null && File.Exists(copied1.FilePath),
-                $"FirstDropAdded={copyCount1}, SecondSameDropAdded={copyCount2} (Expected=0), TotalMatchingItems={copiedItems.Count}");
+            bool storedByReference = copied1 != null && copied1.Kind == BasketItemKind.Ref &&
+                                     string.Equals(copied1.FilePath, Path.GetFullPath(realFile1), StringComparison.OrdinalIgnoreCase) &&
+                                     !Directory.EnumerateFiles(session.CurrentSessionDir, "laporan_sal*").Any();
+            AssertCase("T04", "Explorer drop disimpan sebagai rujukan (tanpa salinan) + anti-duplikasi",
+                copyCount1 == 1 && copyCount2 == 0 && copiedItems.Count == 1 && copied1 != null && File.Exists(copied1.FilePath) && storedByReference,
+                $"FirstDropAdded={copyCount1}, SecondSameDropAdded={copyCount2} (Expected=0), TotalMatchingItems={copiedItems.Count}, Reference={storedByReference}");
 
             // T05: ✕ Delete button on Copy item (removes from UI drawer, keeps physical session file until exit per Spec §3.5)
             string extraFileForDelete = Path.Combine(realExplorerSimDir, "file_hapus_ui.txt");
@@ -229,7 +276,7 @@ public partial class App : Application
             string copied2PhysicalPath = copied2!.FilePath;
             store.RemoveFromDrawer(copied2);
             bool removedFromUiButFileKept = !store.Items.Contains(copied2) && File.Exists(copied2PhysicalPath);
-            AssertCase("T05", "Tombol [✕] pada item Copy menghapus dari laci tapi menjaga file fisik sampai exit", removedFromUiButFileKept);
+            AssertCase("T05", "Tombol [✕] menghapus item dari laci tanpa menyentuh file aslinya", removedFromUiButFileKept);
 
             // T06: Shift + Explorer Drop = CutRef (Deferred Move)
             string realFileCut = Path.Combine(realExplorerSimDir, "file_pindah_cut.txt");
@@ -330,8 +377,8 @@ public partial class App : Application
             {
                 int qcCopyAdded = await qcService.ExecuteQuickCatchForFilesAsync(new[] { qcFile1, qcFile2 }, shiftPressed: false);
                 bool qcCopyOk = qcCopyAdded == 2 &&
-                                store.Items.Any(i => i.DisplayName == "quick_catch_1.txt" && i.Kind == BasketItemKind.Copy) &&
-                                store.Items.Any(i => i.DisplayName == "quick_catch_2.txt" && i.Kind == BasketItemKind.Copy);
+                                store.Items.Any(i => i.DisplayName == "quick_catch_1.txt" && i.Kind == BasketItemKind.Ref) &&
+                                store.Items.Any(i => i.DisplayName == "quick_catch_2.txt" && i.Kind == BasketItemKind.Ref);
 
                 int qcCutAdded = await qcService.ExecuteQuickCatchForFilesAsync(new[] { qcFileCut }, shiftPressed: true);
                 bool qcCutOk = qcCutAdded == 1 &&
@@ -420,6 +467,87 @@ public partial class App : Application
 
             AssertCase("T12", "Siklus buka-tutup PetWindow + DrawerWindow berjalan tanpa crash",
                 true, $"PrivateCommit_DrawerOpen={openDrawerPrivateMB} MB, PrivateCommit_DrawerClosed={closedDrawerPrivateMB} MB");
+
+            // T19: Tray persists across restart (manifest round-trip, file migration, Cut restore, orphan cleanup)
+            {
+                string manifest = Path.Combine(tempWorkDir, "tray_persist_test.json");
+                string oldSession = Path.Combine(session.RootSessionDir, "19990101_000002_99997");
+                Directory.CreateDirectory(oldSession);
+                string keptFile = Path.Combine(oldSession, "persist_keep.txt");
+                await File.WriteAllTextAsync(keptFile, "keep me");
+                string cutOrig = Path.Combine(realExplorerSimDir, "persist_cut.txt");
+                await File.WriteAllTextAsync(cutOrig, "cut original");
+                string refOrig = Path.Combine(realExplorerSimDir, "persist_ref.txt");
+                await File.WriteAllTextAsync(refOrig, "referenced original");
+
+                var previousRun = new BasketStore();
+                previousRun.LoadItems(new[]
+                {
+                    new BasketItem(BasketItemKind.Copy, keptFile, "TEST", keptFile),
+                    new BasketItem(BasketItemKind.CutRef, cutOrig, "EXPLORER CUT", cutOrig),
+                    new BasketItem(BasketItemKind.Ref, refOrig, "FILE", refOrig)
+                });
+                new TrayPersistence(session, previousRun, manifest).Save();
+
+                var nextRun = new BasketStore();
+                var persist = new TrayPersistence(session, nextRun, manifest);
+                int restoredCount = persist.Restore();
+                var restoredCopy = nextRun.Items.FirstOrDefault(i => i.Kind == BasketItemKind.Copy);
+                bool movedIntoCurrent = restoredCopy != null &&
+                    restoredCopy.FilePath.StartsWith(session.CurrentSessionDir, StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(restoredCopy.FilePath) && !File.Exists(keptFile);
+                bool cutRestored = nextRun.Items.Any(i => i.IsCut && string.Equals(i.FilePath, cutOrig, StringComparison.OrdinalIgnoreCase));
+                bool refInPlace = nextRun.Items.Any(i => i.Kind == BasketItemKind.Ref &&
+                    string.Equals(i.FilePath, refOrig, StringComparison.OrdinalIgnoreCase)) && File.Exists(refOrig);
+                bool orderKept = nextRun.Items.Count == 3 &&
+                    nextRun.Items[0].Kind == BasketItemKind.Copy &&
+                    nextRun.Items[1].Kind == BasketItemKind.CutRef &&
+                    nextRun.Items[2].Kind == BasketItemKind.Ref;
+
+                string orphan = Path.Combine(session.CurrentSessionDir, "persist_orphan.txt");
+                await File.WriteAllTextAsync(orphan, "removed from tray");
+                persist.CleanupOrphansOnExit();
+                bool orphanGone = !File.Exists(orphan) && restoredCopy != null && File.Exists(restoredCopy.FilePath) && File.Exists(refOrig);
+                try { Directory.Delete(oldSession, true); } catch { }
+
+                // T20: cleanup protects folders referenced by the tray manifest; legacy copies become references
+                {
+                    string protectedDir = Path.Combine(session.RootSessionDir, "19990101_000003_99995");
+                    string staleDir = Path.Combine(session.RootSessionDir, "19990101_000004_99994");
+                    Directory.CreateDirectory(protectedDir);
+                    Directory.CreateDirectory(staleDir);
+                    var toDelete = session.SelectStaleSessionDirs(new[] { protectedDir });
+                    bool protectedKept = !toDelete.Any(d => d.EndsWith("19990101_000003_99995", StringComparison.OrdinalIgnoreCase));
+                    bool staleSelected = toDelete.Any(d => d.EndsWith("19990101_000004_99994", StringComparison.OrdinalIgnoreCase));
+
+                    string legacyManifest = Path.Combine(tempWorkDir, "tray_legacy_test.json");
+                    string legacyCopy = Path.Combine(protectedDir, "legacy_copy.txt");
+                    string legacyOriginal = Path.Combine(realExplorerSimDir, "legacy_original.txt");
+                    await File.WriteAllTextAsync(legacyCopy, "old copy");
+                    await File.WriteAllTextAsync(legacyOriginal, "original");
+                    var legacyRun = new BasketStore();
+                    legacyRun.LoadItems(new[] { new BasketItem(BasketItemKind.Copy, legacyCopy, "FILE COPY", legacyOriginal) });
+                    var legacyPersist = new TrayPersistence(session, legacyRun, legacyManifest);
+                    legacyPersist.Save();
+                    bool manifestProtects = legacyPersist.ReadReferencedSessionDirs()
+                        .Any(d => d.EndsWith("19990101_000003_99995", StringComparison.OrdinalIgnoreCase));
+                    var upgraded = new BasketStore();
+                    new TrayPersistence(session, upgraded, legacyManifest).Restore();
+                    bool becameRef = upgraded.Items.Count == 1 && upgraded.Items[0].Kind == BasketItemKind.Ref &&
+                        string.Equals(upgraded.Items[0].FilePath, legacyOriginal, StringComparison.OrdinalIgnoreCase);
+
+                    try { Directory.Delete(protectedDir, true); } catch { }
+                    try { Directory.Delete(staleDir, true); } catch { }
+
+                    AssertCase("T20", "Pembersihan sesi tidak menghapus folder yang dirujuk tray.json; salinan lama jadi rujukan",
+                        protectedKept && staleSelected && manifestProtects && becameRef,
+                        $"ProtectedKept={protectedKept}, StaleSelected={staleSelected}, ManifestProtects={manifestProtects}, LegacyCopyBecameRef={becameRef}");
+                }
+
+                AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",
+                    restoredCount == 3 && movedIntoCurrent && cutRestored && refInPlace && orderKept && orphanGone,
+                    $"Restored={restoredCount}, MovedIntoCurrent={movedIntoCurrent}, CutRestored={cutRestored}, RefInPlace={refInPlace}, OrderKept={orderKept}, OrphanGone={orphanGone}");
+            }
         }
         finally
         {

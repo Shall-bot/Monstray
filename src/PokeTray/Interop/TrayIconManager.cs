@@ -116,7 +116,7 @@ public sealed class TrayIconManager : IDisposable
         menu.Items.Add(new Separator());
         menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphClear, "Kosongkan tray", null, _onClearAll));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Keluar (hapus sesi sementara)", null, _onQuit));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Keluar", null, _onQuit));
 
         menu.IsOpen = true;
     }

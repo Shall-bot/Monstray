@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace PokeTray;
 
@@ -20,24 +22,18 @@ public sealed class SessionManager
         CurrentSessionDir = Path.Combine(RootSessionDir, stamp);
     }
 
-    public void InitializeAndCleanStaleSessions()
+    /// <param name="protectedDirs">
+    /// Session folders that must survive even though no instance owns them, i.e. folders the
+    /// persisted tray (tray.json) still points at. Test/tool runs pass these too, so they can never
+    /// wipe the user's tray while the app is closed.
+    /// </param>
+    public void InitializeAndCleanStaleSessions(IEnumerable<string>? protectedDirs = null)
     {
         try
         {
-            if (Directory.Exists(RootSessionDir))
+            foreach (string subDir in SelectStaleSessionDirs(protectedDirs))
             {
-                foreach (string subDir in Directory.GetDirectories(RootSessionDir))
-                {
-                    if (string.Equals(subDir, CurrentSessionDir, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    // Never wipe the files of another PokéTray instance that is still running
-                    // (e.g. a second launch, or `--full-test` while the app is open).
-                    if (IsOwnedByLiveInstance(subDir))
-                        continue;
-
-                    TryDeleteDirectory(subDir);
-                }
+                TryDeleteDirectory(subDir);
             }
 
             Directory.CreateDirectory(CurrentSessionDir);
@@ -47,6 +43,37 @@ public sealed class SessionManager
             // Ignore locked directory errors from another active instance
         }
     }
+
+    /// <summary>Session folders that are safe to delete (pure; deletes nothing).</summary>
+    public IReadOnlyList<string> SelectStaleSessionDirs(IEnumerable<string>? protectedDirs = null)
+    {
+        var result = new List<string>();
+        if (!Directory.Exists(RootSessionDir)) return result;
+
+        var keep = new HashSet<string>((protectedDirs ?? Enumerable.Empty<string>()).Select(NormalizeDir),
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (string subDir in Directory.GetDirectories(RootSessionDir))
+        {
+            if (string.Equals(NormalizeDir(subDir), NormalizeDir(CurrentSessionDir), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // Never wipe the files of another PokéTray instance that is still running
+            // (e.g. a second launch, or `--full-test` while the app is open).
+            if (IsOwnedByLiveInstance(subDir))
+                continue;
+
+            // Never wipe files the persisted tray still references.
+            if (keep.Contains(NormalizeDir(subDir)))
+                continue;
+
+            result.Add(subDir);
+        }
+        return result;
+    }
+
+    private static string NormalizeDir(string dir) =>
+        Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     public string AllocateUniqueFilePath(string desiredFileName)
     {

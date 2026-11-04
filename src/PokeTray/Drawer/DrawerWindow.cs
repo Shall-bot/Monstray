@@ -77,7 +77,14 @@ public sealed class DrawerWindow : Window
     private const string GlyphPlay = "";
     private const string GlyphDragOut = "";
     private const string GlyphTrash = "";
-    private const string GlyphClose = "";
+    private static readonly Geometry CloseCross = CreateCloseCross();
+
+    private static Geometry CreateCloseCross()
+    {
+        var g = Geometry.Parse("M0,0 L7,7 M7,0 L0,7");
+        g.Freeze();
+        return g;
+    }
     private const string GlyphCut = "";
     private const string GlyphDrop = "";
 
@@ -1099,8 +1106,8 @@ public sealed class DrawerWindow : Window
 
         var meta = new TextBlock
         {
-            Text = item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted,
-            Foreground = item.IsCut ? CutText : TextMuted,
+            Text = MetaText(item),
+            Foreground = item.IsCut && !item.IsMissing ? CutText : TextMuted,
             FontSize = 10.5,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 1, 0, 0)
@@ -1108,6 +1115,7 @@ public sealed class DrawerWindow : Window
         Grid.SetRow(meta, 3);
         grid.Children.Add(meta);
         card.Child = grid;
+        if (item.IsMissing) card.Opacity = 0.5; // original moved or deleted since it was added
 
         root.Children.Add(ring);
         root.Children.Add(card);
@@ -1220,8 +1228,8 @@ public sealed class DrawerWindow : Window
 
         var size = new TextBlock
         {
-            Text = item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted,
-            Foreground = item.IsCut ? CutText : TextMuted,
+            Text = MetaText(item),
+            Foreground = item.IsCut && !item.IsMissing ? CutText : TextMuted,
             FontSize = 11,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
@@ -1235,6 +1243,7 @@ public sealed class DrawerWindow : Window
         Grid.SetColumn(delete, 4);
         g.Children.Add(delete);
         root.Children.Add(g);
+        if (item.IsMissing) g.Opacity = 0.5;
 
         var iv = new ItemVisual
         {
@@ -1262,7 +1271,24 @@ public sealed class DrawerWindow : Window
         var btn = new Button
         {
             Style = (Style)_styles["PtDeleteButton"],
-            Content = GlyphClose,
+            // Drawn as two strokes rather than an icon-font glyph: font metrics put the glyph's ink
+            // off-centre, a symmetric path is centred exactly by layout.
+            Content = new System.Windows.Shapes.Path
+            {
+                Data = CloseCross,
+                Stroke = Brushes.White,
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                // Fixed even-sized box: (20 - 8) / 2 = 6 px on every side inside the 22 px ring,
+                // so layout rounding cannot push it off-centre and the stroke overhang is symmetric.
+                Width = 8,
+                Height = 8,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                SnapsToDevicePixels = false
+            },
             Opacity = 0,
             IsHitTestVisible = false // only clickable while it is visible
         };
@@ -1315,7 +1341,14 @@ public sealed class DrawerWindow : Window
     }
 
     private static string BuildTooltip(BasketItem item) =>
-        $"{item.DisplayName}\nUkuran: {item.SizeFormatted}\nMode: {item.ModeBadge} ({item.SourceTag})\nPath: {item.FilePath}";
+        $"{item.DisplayName}\nUkuran: {item.SizeFormatted}\nMode: {item.ModeBadge} ({item.SourceTag})\nPath: {item.FilePath}" +
+        (item.IsMissing ? "\nFile asli tidak ditemukan (dipindah atau dihapus)" : "");
+
+    private static string MetaText(BasketItem item)
+    {
+        if (item.IsMissing) return "File tidak ditemukan";
+        return item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted;
+    }
 
     private BitmapSource? GetThumb(string path, int size)
     {

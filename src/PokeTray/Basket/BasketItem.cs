@@ -5,8 +5,12 @@ namespace PokeTray.Basket;
 
 public enum BasketItemKind
 {
+    /// <summary>Content PokéTray had to write itself (virtual files, web images, links, text, temp files).</summary>
     Copy,
-    CutRef
+    /// <summary>Shift-drop: the original is moved when dragged out.</summary>
+    CutRef,
+    /// <summary>A real file on disk, referenced in place: no copy is made; dragging out copies the original.</summary>
+    Ref
 }
 
 public sealed class BasketItem
@@ -21,7 +25,14 @@ public sealed class BasketItem
     public DateTime AddedAt { get; } = DateTime.Now;
 
     public bool IsCut => Kind == BasketItemKind.CutRef;
-    public string ModeBadge => IsCut ? "✂ CUT" : "COPY";
+    public bool IsReference => Kind is BasketItemKind.Ref or BasketItemKind.CutRef;
+    public bool IsMissing => !File.Exists(FilePath);
+    public string ModeBadge => Kind switch
+    {
+        BasketItemKind.CutRef => "✂ CUT",
+        BasketItemKind.Ref => "LINK",
+        _ => "COPY"
+    };
 
     public string SizeFormatted
     {

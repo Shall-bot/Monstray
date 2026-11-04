@@ -217,6 +217,8 @@ public sealed class PetWindow : Window
         Drop += OnPetDrop;
 
         _store.Changed += OnStoreChanged;
+        // The tray may already hold restored items before this window subscribes: draw the badge now.
+        OnStoreChanged();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)

@@ -40,6 +40,17 @@ public sealed class BasketStore
         return true;
     }
 
+    /// <summary>Adds a real file by reference (no copy). Returns false if it is already in the tray.</summary>
+    public bool AddRef(string originalFilePath, string sourceTag = "FILE")
+    {
+        string full = Path.GetFullPath(originalFilePath);
+        if (ContainsSourcePath(full)) return false;
+        var item = new BasketItem(BasketItemKind.Ref, full, sourceTag, full);
+        Items.Insert(0, item);
+        Changed?.Invoke();
+        return true;
+    }
+
     public bool AddCutRef(string originalFilePath)
     {
         string fullOrig = Path.GetFullPath(originalFilePath);
@@ -100,6 +111,19 @@ public sealed class BasketStore
             if (Items.Contains(item)) continue;
             if (item.IsCut && !File.Exists(item.FilePath)) continue;
             Items.Insert(Math.Clamp(index, 0, Items.Count), item);
+            any = true;
+        }
+        if (any) Changed?.Invoke();
+    }
+
+    /// <summary>Appends items restored from the persisted manifest, keeping their saved order.</summary>
+    public void LoadItems(IEnumerable<BasketItem> items)
+    {
+        bool any = false;
+        foreach (var item in items)
+        {
+            if (Items.Any(i => string.Equals(i.FilePath, item.FilePath, StringComparison.OrdinalIgnoreCase))) continue;
+            Items.Add(item);
             any = true;
         }
         if (any) Changed?.Invoke();

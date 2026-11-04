@@ -130,6 +130,18 @@ public sealed class IngestService
                 return 0;
             }
 
+            // Real files on disk are kept by reference (no duplicate on disk). Only files that may
+            // vanish on their own (Temp / browser cache / app drop folders) are copied.
+            int addedRefCount = 0;
+            foreach (string src in newSourcePaths.Where(IsEligibleForCut))
+            {
+                if (_store.AddRef(src, "FILE"))
+                {
+                    addedRefCount++;
+                }
+            }
+            newSourcePaths = newSourcePaths.Where(p => !IsEligibleForCut(p)).ToArray();
+
             var copiedPaths = await Task.Run(() =>
             {
                 var list = new List<(string DestPath, string Tag, string OrigPath)>();
@@ -146,7 +158,7 @@ public sealed class IngestService
                 return list;
             });
 
-            int addedCopyCount = 0;
+            int addedCopyCount = addedRefCount;
             foreach (var (destPath, tag, origPath) in copiedPaths)
             {
                 if (_store.AddCopy(destPath, tag, origPath))
