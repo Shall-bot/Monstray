@@ -1293,6 +1293,86 @@ public sealed class DrawerWindow : Window
         return iv;
     }
 
+    // ---- Item menu (right-click) -------------------------------------------------------------
+
+    private void ShowItemMenu(ItemVisual iv)
+    {
+        var item = iv.Item;
+        // Pin / Remove act on the whole selection when the clicked card is part of it.
+        var targets = GetSelectedBasketItems();
+        if (!targets.Contains(item)) targets = new List<BasketItem> { item };
+        bool many = targets.Count > 1;
+        bool exists = !item.IsMissing;
+        string? folder = SafeDirectoryName(item.FilePath);
+
+        var menu = Ui.MenuTheme.CreateMenu();
+
+        var open = Ui.MenuTheme.Item("\uE8E5", "Open", "Enter", () => OpenItem(item));
+        open.IsEnabled = exists;
+        menu.Items.Add(open);
+
+        var reveal = Ui.MenuTheme.Item("\uE838", "Show in folder", null, () => RevealInExplorer(item.FilePath));
+        reveal.IsEnabled = exists || (folder != null && Directory.Exists(folder));
+        menu.Items.Add(reveal);
+
+        menu.Items.Add(Ui.MenuTheme.Item("\uE8C8", "Copy path", null, () =>
+        {
+            try { Clipboard.SetText(item.FilePath); } catch { }
+        }));
+
+        menu.Items.Add(new Separator());
+
+        bool pinAll = targets.Any(t => !t.IsPinned);
+        string pinLabel = (pinAll ? "Pin" : "Unpin") + (many ? $" {targets.Count} items" : "");
+        menu.Items.Add(Ui.MenuTheme.Item(pinAll ? "\uE718" : "\uE77A", pinLabel, "P",
+            () => _store.SetPinned(targets, pinAll)));
+
+        string removeLabel = "Remove from tray" + (many ? $" ({targets.Count})" : "");
+        menu.Items.Add(Ui.MenuTheme.Item("\uE74D", removeLabel, "Del", () =>
+        {
+            var visuals = _visuals.Values.Where(v => targets.Contains(v.Item)).ToList();
+            RemoveWithAnimation(visuals);
+        }));
+
+        menu.PlacementTarget = iv.Root;
+        menu.Placement = PlacementMode.MousePoint;
+        menu.IsOpen = true;
+    }
+
+    private static string? SafeDirectoryName(string path)
+    {
+        try { return Path.GetDirectoryName(path); } catch { return null; }
+    }
+
+    private static void OpenItem(BasketItem item)
+    {
+        if (item.IsMissing) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(item.FilePath) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    /// <summary>Explorer arguments: select the file, or just open its folder when the file is gone.</summary>
+    internal static string? BuildRevealArguments(string filePath)
+    {
+        if (File.Exists(filePath)) return $"/select,\"{filePath}\"";
+        string? folder = SafeDirectoryName(filePath);
+        return folder != null && Directory.Exists(folder) ? $"\"{folder}\"" : null;
+    }
+
+    private static void RevealInExplorer(string filePath)
+    {
+        string? args = BuildRevealArguments(filePath);
+        if (args == null) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", args) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
     private static readonly Geometry PinShape = CreatePinShape();
 
     private static Geometry CreatePinShape()
@@ -1513,6 +1593,27 @@ public sealed class DrawerWindow : Window
 
     private void WireHover(ItemVisual iv)
     {
+        // Right-click: item menu. Double-click: open the file.
+        iv.Root.MouseRightButtonUp += (_, e) =>
+        {
+            if (iv.IsLeaving) return;
+            if (!iv.Container.IsSelected)
+            {
+                _listBox.UnselectAll();
+                iv.Container.IsSelected = true;
+            }
+            ShowItemMenu(iv);
+            e.Handled = true;
+        };
+        iv.Root.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 2 && !iv.IsLeaving)
+            {
+                OpenItem(iv.Item);
+                e.Handled = true;
+            }
+        };
+
         iv.Root.MouseEnter += (_, _) =>
         {
             if (iv.IsLeaving) return;
@@ -2026,6 +2127,15 @@ public sealed class DrawerWindow : Window
                 AnimateClose();
             }
             e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            var first = GetSelectedBasketItems().FirstOrDefault();
+            if (first != null)
+            {
+                OpenItem(first);
+                e.Handled = true;
+            }
         }
         else if (e.Key is Key.Delete or Key.Back)
         {

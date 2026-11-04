@@ -4,7 +4,7 @@
 **Target Framework:** `.NET 10 LTS (net10.0-windows)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
-**Status:** 21/21 automated verification tests passing
+**Status:** 22/22 automated verification tests passing
 
 ---
 
@@ -79,6 +79,8 @@ tray header shows the count.
 | Grid / List | Segmented control at the left of the toolbar |
 | Scroll | Mouse wheel scrolls the shelf sideways; a thin scrollbar appears on hover |
 | Details | Hover a card to see a tooltip with size, mode and path |
+| Open | Double-click a card, or press `Enter` on the selection |
+| Item menu | Right-click a card: **Open**, **Show in folder** (selects the original file in Explorer), **Copy path**, **Pin / Unpin**, **Remove from tray**. Pin and Remove apply to the whole selection |
 
 Cut items have a dashed orange outline, a scissors mark, and an orange "Cut · size" label.
 Pinned items show a blue pin at the card's top-left corner at all times.
@@ -201,7 +203,7 @@ PokéTray\                              # Git repository root
 
 ---
 
-## 6. Verification Test Matrix (21/21 PASS)
+## 6. Verification Test Matrix (22/22 PASS)
 
 Run with `dotnet run --project src\PokeTray -- --full-test`. The report is written next to the executable
 (`full_test_report.txt`).
@@ -228,6 +230,7 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T18** | Marquee selection | Marquee hit-testing selects the intersecting cards |
 | **T20** | Protected sessions | Cleanup never deletes folders referenced by `tray.json`; legacy copies of real files become references |
 | **T21** | Pin & sort | Pinned first for every sort mode, "Clear tray" keeps pinned items, pin + time added survive a restart |
+| **T22** | Show in folder | Explorer selects the file; falls back to its folder when the file is gone |
 | **T19** | Tray persistence | Manifest round-trip, file migration from the old session, Cut restore, order kept, orphan cleanup |
 
 > Running the suite while the published app is open is safe for your tray files. T14 may flake in that

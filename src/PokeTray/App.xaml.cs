@@ -579,6 +579,20 @@ public partial class App : Application
                         $"Recent={Names(Drawer.DrawerWindow.SortMode.Recent)}, Name={Names(Drawer.DrawerWindow.SortMode.Name)}, Size={Names(Drawer.DrawerWindow.SortMode.Size)}, ClearKeepsPinned={clearKeepsPinned}, PinPersisted={pinPersisted}");
                 }
 
+                // T22: "Show in folder" selects an existing file, falls back to its folder when the file is gone
+                {
+                    string revealFile = Path.Combine(realExplorerSimDir, "reveal_me.txt");
+                    await File.WriteAllTextAsync(revealFile, "x");
+                    string? argsExisting = Drawer.DrawerWindow.BuildRevealArguments(revealFile);
+                    string? argsMissingFile = Drawer.DrawerWindow.BuildRevealArguments(Path.Combine(realExplorerSimDir, "gone.txt"));
+                    string? argsMissingFolder = Drawer.DrawerWindow.BuildRevealArguments(@"Z:\no\such\folder\gone.txt");
+                    bool revealOk = argsExisting == $"/select,\"{revealFile}\"" &&
+                                    argsMissingFile == $"\"{realExplorerSimDir}\"" &&
+                                    argsMissingFolder == null;
+                    AssertCase("T22", "Item menu: Show in folder selects the file, or opens its folder if the file is gone",
+                        revealOk, $"Existing={argsExisting}, MissingFile={argsMissingFile}, MissingFolder={argsMissingFolder ?? "null"}");
+                }
+
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",
                     restoredCount == 3 && movedIntoCurrent && cutRestored && refInPlace && orderKept && orphanGone,
                     $"Restored={restoredCount}, MovedIntoCurrent={movedIntoCurrent}, CutRestored={cutRestored}, RefInPlace={refInPlace}, OrderKept={orderKept}, OrphanGone={orphanGone}");
