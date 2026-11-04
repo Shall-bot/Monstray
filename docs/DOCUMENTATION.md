@@ -4,7 +4,7 @@
 **Target Framework:** `.NET 10 LTS (net10.0-windows)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
-**Status:** 22/22 automated verification tests passing
+**Status:** 23/23 automated verification tests passing
 **UI language:** English
 
 ---
@@ -96,7 +96,11 @@ Pinned items show a blue pin at the card's top-left corner at all times.
 
 The notification-area icon has the same dark menu, plus **Clear tray**.
 
-### 3.5. The tray survives restarts
+### 3.5. Only one PokéTray at a time
+Launching PokéTray again (Start menu, shortcut, double-clicking the exe) does not start a second copy:
+the running Gengar simply opens his tray.
+
+### 3.6. The tray survives restarts
 Items stay in the tray across quitting, updating, Windows restarts and crashes. A file is only discarded
 when you remove it from the tray. See §4.6 for how this works.
 
@@ -204,7 +208,7 @@ PokéTray\                              # Git repository root
 
 ---
 
-## 6. Verification Test Matrix (22/22 PASS)
+## 6. Verification Test Matrix (23/23 PASS)
 
 Run with `dotnet run --project src\PokeTray -- --full-test`. The report is written next to the executable
 (`full_test_report.txt`).
@@ -232,10 +236,12 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T20** | Protected sessions | Cleanup never deletes folders referenced by `tray.json`; legacy copies of real files become references |
 | **T21** | Pin & sort | Pinned first for every sort mode, "Clear tray" keeps pinned items, pin + time added survive a restart |
 | **T22** | Show in folder | Explorer selects the file; falls back to its folder when the file is gone |
+| **T23** | Single instance | A second launch is detected and wakes the running instance |
 | **T19** | Tray persistence | Manifest round-trip, file migration from the old session, Cut restore, order kept, orphan cleanup |
 
-> Running the suite while the published app is open is safe for your tray files. T14 may flake in that
-> case, because both instances install a keyboard hook. Close the app for a clean 19/19.
+> Running the suite while the published app is open is safe for your tray files: test runs skip the
+> single-instance lock and never write `tray.json`. T14 may flake in that case, because both processes
+> install a keyboard hook. Close the app for a guaranteed clean run.
 
 ---
 

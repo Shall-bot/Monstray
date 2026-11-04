@@ -985,6 +985,18 @@ public sealed class PetWindow : Window
         popover.Activate();
     }
 
+    /// <summary>Opens the tray (or brings it back) without ever closing it. Used when PokéTray is launched again.</summary>
+    public void ShowDrawer()
+    {
+        if (_activeDrawer != null && _activeDrawer.IsLoaded)
+        {
+            _activeDrawer.Activate();
+            return;
+        }
+        if (TryReopenClosingDrawer()) return;
+        ToggleDrawer();
+    }
+
     public void ToggleDrawer()
     {
         if (_activeDrawer != null && _activeDrawer.IsLoaded)

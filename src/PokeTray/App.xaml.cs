@@ -17,6 +17,7 @@ public partial class App : Application
     private SessionManager? _sessionManager;
     private BasketStore? _basketStore;
     private TrayPersistence? _persistence; // null for test / tool runs
+    private Interop.SingleInstance? _singleInstance; // null for test / tool runs
     private IngestService? _ingestService;
     private PetWindow? _petWindow;
 
@@ -41,16 +42,33 @@ public partial class App : Application
             args.SetObserved();
         };
 
+        bool isToolRun = e.Args.Any(a =>
+            a.Equals("--full-test", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--self-test-m0", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--generate-icon", StringComparison.OrdinalIgnoreCase));
+
+        // One PokéTray per Windows session. A second launch just opens the running instance's tray
+        // and exits before it touches session folders, tray.json or the global hooks.
+        if (!isToolRun)
+        {
+            _singleInstance = new Interop.SingleInstance();
+            if (!_singleInstance.IsFirst)
+            {
+                _singleInstance.SignalFirstInstance();
+                Shutdown(0);
+                return;
+            }
+            _singleInstance.ListenForActivation(() =>
+                Dispatcher.BeginInvoke(() => _petWindow?.ShowDrawer()));
+        }
+
         _sessionManager = new SessionManager();
         _basketStore = new BasketStore();
 
         // Normal runs keep the tray across restarts: restore BEFORE stale session folders are cleaned,
         // so files from the previous session are moved into this one first. Test/tool runs never
         // touch the user's tray manifest.
-        bool isToolRun = e.Args.Any(a =>
-            a.Equals("--full-test", StringComparison.OrdinalIgnoreCase) ||
-            a.Equals("--self-test-m0", StringComparison.OrdinalIgnoreCase) ||
-            a.Equals("--generate-icon", StringComparison.OrdinalIgnoreCase));
+
         if (!isToolRun)
         {
             _persistence = new TrayPersistence(_sessionManager, _basketStore);
@@ -129,6 +147,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         CleanupOnExit();
+        _singleInstance?.Dispose();
         base.OnExit(e);
     }
 
@@ -591,6 +610,24 @@ public partial class App : Application
                                     argsMissingFolder == null;
                     AssertCase("T22", "Item menu: Show in folder selects the file, or opens its folder if the file is gone",
                         revealOk, $"Existing={argsExisting}, MissingFile={argsMissingFile}, MissingFolder={argsMissingFolder ?? "null"}");
+                }
+
+                // T23: single instance - a second launch is detected and wakes the first one
+                {
+                    string id = $"PokeTrayTest-{Guid.NewGuid():N}";
+                    using var first = new Interop.SingleInstance(id);
+                    var activated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    first.ListenForActivation(() => activated.TrySetResult(true));
+                    bool secondIsFirst;
+                    using (var second = new Interop.SingleInstance(id))
+                    {
+                        secondIsFirst = second.IsFirst;
+                        second.SignalFirstInstance();
+                    }
+                    bool woke = await Task.WhenAny(activated.Task, Task.Delay(2000)) == activated.Task;
+                    AssertCase("T23", "Single instance: second launch is detected and opens the first one's tray",
+                        first.IsFirst && !secondIsFirst && woke,
+                        $"FirstIsFirst={first.IsFirst}, SecondIsFirst={secondIsFirst}, FirstWasActivated={woke}");
                 }
 
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",
