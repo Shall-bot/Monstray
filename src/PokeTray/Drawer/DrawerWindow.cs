@@ -1,0 +1,2203 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using PokeTray.Basket;
+using Path = System.IO.Path;
+
+namespace PokeTray.Drawer;
+
+/// <summary>
+/// PokéTray "Glass Dark" floating file shelf.
+/// - 600 x 232 tray (plus a transparent margin for the soft shadow and the genie funnel).
+/// - macOS-style genie open/close: the tray is snapshotted and cut into thin horizontal slices that
+///   form a fixed sine-shaped funnel down to the pet. The content flows through the funnel, then the
+///   funnel fans out to the full rectangle (technique after genie.js by Hakan Bilgin). All motion is
+///   transform animation, composed on the render thread.
+/// - Cards with filled image thumbnails, colour-coded type badges, width-based middle truncation,
+///   hover lift, round ✕ that is only hit-testable while visible, enter/leave animations.
+/// - Vertical list view, empty state, tray-as-drop-target, Undo toast after clearing.
+/// - Figma-style marquee selection (selection count shown in the header).
+/// </summary>
+public sealed class DrawerWindow : Window
+{
+    // ---- Geometry -------------------------------------------------------------------------
+    private const double TrayW = 600;
+    private const double TrayH = 232;
+    private const double ShadowPad = 24;   // transparent margin so the drop shadow is not clipped
+    private const double PetGap = 8;       // space between tray and pet
+    private const double PetAnchorInset = 24; // genie funnel ends this far inside the pet sprite
+    private const double CardW = 98;
+    private const double CardH = 126;
+    private const double CardThumbH = 70;
+    private const double CardGap = 12;
+    private const double RowH = 38;
+
+    // ---- Genie ------------------------------------------------------------------------------
+    private const double GenieStep = 2;    // slice height (px); thinner = smoother curve
+    private const double GenieMouthW = 54; // funnel width where it enters the pet
+
+    // ---- Palette ------------------------------------------------------------------------------
+    private static readonly Brush TrayFill = B(0xF022_2227);
+    private static readonly Brush TrayStroke = B(0x24FF_FFFF);
+    private static readonly Brush TextBrush = B(0xFFF5_F5F7);
+    private static readonly Brush TextMuted = B(0xFFA1_A1AA);
+    private static readonly Brush Accent = B(0xFF0A_84FF);
+    private static readonly Brush AccentRing = B(0x520A_84FF);
+    private static readonly Brush AccentFill = B(0x290A_84FF);
+    private static readonly Brush CardFill = B(0x0FFF_FFFF);
+    private static readonly Brush CardFillHover = B(0x1AFF_FFFF);
+    private static readonly Brush CardStroke = B(0x14FF_FFFF);
+    private static readonly Brush RowFillHover = B(0x12FF_FFFF);
+    private static readonly Brush RowFillSelected = B(0x330A_84FF);
+    private static readonly Brush RowStrokeSelected = B(0xB30A_84FF);
+    private static readonly Brush CutOrange = B(0xFFFF_9F0A);
+    private static readonly Brush CutText = B(0xFFFF_B340);
+    private static readonly Brush CutDash = B(0xBFFF_9F0A);
+    private static readonly Brush MarqueeFill = B(0x2E0A_84FF);
+    private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+    private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
+
+    private const string GlyphGrid = "";
+    private const string GlyphList = "";
+    private const string GlyphPause = "";
+    private const string GlyphPlay = "";
+    private const string GlyphDragOut = "";
+    private const string GlyphTrash = "";
+    private const string GlyphClose = "";
+    private const string GlyphCut = "";
+    private const string GlyphDrop = "";
+
+    private static readonly HashSet<string> FillThumbExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "heic",
+        "mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v"
+    };
+
+    private readonly BasketStore _store;
+    private readonly Func<bool> _getIsPaused;
+    private readonly Action<bool> _setIsPaused;
+    private readonly Func<IDataObject, bool, Task<int>>? _ingestDrop;
+    private readonly ResourceDictionary _styles;
+
+    // Layout (window coordinates)
+    private bool _trayAbove = true;
+    private double _trayTopWin;
+    private double _regionTop;
+    private double _regionH;
+    private double _petDx;
+
+    private readonly Canvas _windowCanvas;
+    private readonly Grid _trayHost;
+    private readonly Border _rootBorder;
+    private readonly Border _dropGlow;
+    private readonly Grid _shadowHost;
+    private readonly Canvas _genieLayer;
+    private bool _isClosingAnimated;
+    private bool _genieRunning;
+
+    private readonly ListBox _listBox;
+    private readonly Canvas _overlayCanvas;
+    private readonly Border _marqueeBorder;
+    private readonly TextBlock _headerCountText;
+    private readonly Border _selectionChip;
+    private readonly TextBlock _selectionChipText;
+    private readonly Grid _emptyPanel;
+    private readonly Grid _dropOverlay;
+    private readonly Border _toast;
+    private readonly TextBlock _toastText;
+    private readonly ScaleTransform _toastProgress;
+    private readonly TranslateTransform _toastShift;
+    private readonly Button _toggleMoveBtn;
+    private readonly ToggleButton _gridBtn;
+    private readonly ToggleButton _listBtn;
+    private readonly Button _dragAllBtn;
+    private readonly Button _clearBtn;
+
+    private bool _isListView;
+    private Point? _dragStartPoint;
+    private bool _isDraggingOut;
+    private bool _hasBuiltOnce;
+    private HashSet<Guid> _knownIds = new();
+    private readonly HashSet<Guid> _animateInIds = new();
+    private readonly Dictionary<ListBoxItem, ItemVisual> _visuals = new();
+    private readonly Dictionary<string, BitmapSource?> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
+    private List<(BasketItem Item, int Index)> _lastCleared = new();
+    private DispatcherTimer? _toastTimer;
+
+    // Area Selection (Marquee) state
+    private bool _isAreaSelecting;
+    private Point _areaSelectOrigin;
+    private readonly HashSet<ListBoxItem> _initialSelectedBeforeMarquee = new();
+
+    private sealed class ItemVisual
+    {
+        public BasketItem Item = null!;
+        public ListBoxItem Container = null!;
+        public FrameworkElement Root = null!;
+        public Border Card = null!;
+        public Border? Ring;
+        public Button Delete = null!;
+        public TranslateTransform Lift = null!;
+        public ScaleTransform Scale = null!;
+        public TranslateTransform Shift = null!;
+        public bool IsRow;
+        public bool IsHover;
+        public bool IsLeaving;
+    }
+
+    public DrawerWindow(
+        BasketStore store,
+        Rect petScreenRect,
+        Func<bool>? getIsPaused = null,
+        Action<bool>? setIsPaused = null,
+        Func<IDataObject, bool, Task<int>>? ingestDrop = null)
+    {
+        _store = store;
+        _getIsPaused = getIsPaused ?? (() => false);
+        _setIsPaused = setIsPaused ?? (_ => { });
+        _ingestDrop = ingestDrop;
+
+        _styles = new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/PokeTray;component/Drawer/DrawerStyles.xaml", UriKind.Absolute)
+        };
+        Resources.MergedDictionaries.Add(_styles);
+
+        Title = "PokéTray";
+        Icon = Interop.PokeBallIconGenerator.CreateBitmapSource(scale: 2);
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        AllowsTransparency = true;
+        Topmost = true;
+        ShowInTaskbar = false;
+        Background = Brushes.Transparent;
+        FontFamily = UiFont;
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+        PositionWindow(petScreenRect);
+
+        _windowCanvas = new Canvas { Width = Width, Height = Height };
+
+        // ---- Tray host (shadow + glow + glass shell) ----------------------------------------
+        _trayHost = new Grid { Width = TrayW, Height = TrayH };
+        Canvas.SetLeft(_trayHost, ShadowPad);
+        Canvas.SetTop(_trayHost, _trayTopWin);
+
+        // Soft shadow, drawn ONLY outside the tray: the caster needs an opaque fill, so its inside is
+        // clipped away. That keeps the glass exactly as translucent as the genie snapshot (no jump in
+        // background when the genie hands over to the live tray). It lives outside _trayHost so it can
+        // fade independently while the genie runs.
+        var shadowCaster = new Border
+        {
+            Width = TrayW,
+            Height = TrayH,
+            Margin = new Thickness(ShadowPad),
+            CornerRadius = new CornerRadius(20),
+            Background = B(0xFF12_1214),
+            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 30, ShadowDepth = 6, Direction = 270, Opacity = 0.5 }
+        };
+        double shW = TrayW + ShadowPad * 2, shH = TrayH + ShadowPad * 2;
+        _shadowHost = new Grid
+        {
+            Width = shW,
+            Height = shH,
+            IsHitTestVisible = false,
+            Opacity = 0,
+            Clip = new CombinedGeometry(
+                GeometryCombineMode.Exclude,
+                new RectangleGeometry(new Rect(0, 0, shW, shH)),
+                new RectangleGeometry(new Rect(ShadowPad + 0.5, ShadowPad + 0.5, TrayW - 1, TrayH - 1), 19.5, 19.5)),
+            Children = { shadowCaster }
+        };
+        Canvas.SetLeft(_shadowHost, 0);
+        Canvas.SetTop(_shadowHost, _trayTopWin - ShadowPad);
+        _dropGlow = new Border
+        {
+            Margin = new Thickness(-4),
+            CornerRadius = new CornerRadius(24),
+            BorderThickness = new Thickness(4),
+            BorderBrush = B(0x400A_84FF),
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false
+        };
+        _rootBorder = new Border
+        {
+            CornerRadius = new CornerRadius(20),
+            Background = TrayFill,
+            BorderBrush = TrayStroke,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14),
+            SnapsToDevicePixels = true
+        };
+        _trayHost.Children.Add(_dropGlow);
+        _trayHost.Children.Add(_rootBorder);
+
+        var mainGrid = new Grid();
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // ---- Header ---------------------------------------------------------------------------
+        var topBarGrid = new Grid();
+        topBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        leftHeader.Children.Add(new TextBlock
+        {
+            Text = "PokéTray",
+            Foreground = TextBrush,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        _headerCountText = new TextBlock
+        {
+            Foreground = TextMuted,
+            FontSize = 12,
+            Margin = new Thickness(8, 1, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftHeader.Children.Add(_headerCountText);
+
+        _selectionChipText = new TextBlock
+        {
+            Foreground = B(0xFF8A_B8FF),
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var chipCancel = new Button
+        {
+            Content = "Batal",
+            Style = (Style)_styles["PtTextButton"],
+            Margin = new Thickness(4, 0, 0, 0),
+        };
+        Tip(chipCancel, "Batalkan pilihan");
+        chipCancel.Click += (_, _) => _listBox!.UnselectAll();
+        _selectionChip = new Border
+        {
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Background = B(0x330A_84FF),
+            Padding = new Thickness(10, 0, 3, 0),
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Children = { _selectionChipText, chipCancel }
+            }
+        };
+        leftHeader.Children.Add(_selectionChip);
+        Grid.SetColumn(leftHeader, 0);
+        topBarGrid.Children.Add(leftHeader);
+
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        // Segmented Grid / List
+        _gridBtn = CreateSegButton(GlyphGrid, "Tampilan grid");
+        _listBtn = CreateSegButton(GlyphList, "Tampilan list");
+        _gridBtn.IsChecked = true;
+        _gridBtn.Click += (_, _) => SetListView(false);
+        _listBtn.Click += (_, _) => SetListView(true);
+        tools.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(16),
+            Background = B(0x12FF_FFFF),
+            BorderBrush = B(0x14FF_FFFF),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(1),
+            Margin = new Thickness(0, 0, 3, 0),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { _gridBtn, _listBtn } }
+        });
+
+        // Pause / resume pet
+        bool isPaused = _getIsPaused();
+        _toggleMoveBtn = CreateIconButton(GlyphPause, "Diamkan pet");
+        _toggleMoveBtn.Click += (_, _) =>
+        {
+            bool nextPaused = !_getIsPaused();
+            _setIsPaused(nextPaused);
+            UpdateMoveToggleButtonVisual(nextPaused);
+        };
+        UpdateMoveToggleButtonVisual(isPaused);
+        tools.Children.Add(_toggleMoveBtn);
+
+        tools.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 18,
+            Margin = new Thickness(5, 0, 5, 0),
+            Background = B(0x24FF_FFFF),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        // Drag everything (or the selection) out
+        _dragAllBtn = CreateIconButton(GlyphDragOut, "Tahan & seret semua file keluar");
+        _dragAllBtn.PreviewMouseLeftButtonDown += (_, e) => _dragStartPoint = e.GetPosition(this);
+        _dragAllBtn.PreviewMouseMove += OnDragAllPreviewMouseMove;
+        tools.Children.Add(_dragAllBtn);
+
+        // Clear (all, or the selection) with Undo
+        _clearBtn = CreateIconButton(GlyphTrash, "Kosongkan tray", danger: true);
+        _clearBtn.Click += (_, _) => ClearWithUndo();
+        tools.Children.Add(_clearBtn);
+
+        // PokéBall = close button (genie back into the pet)
+        var pokeballImg = new Image
+        {
+            Width = 22,
+            Height = 22,
+            Source = Interop.PokeBallIconGenerator.CreateBitmapSource(scale: 2)
+        };
+        RenderOptions.SetBitmapScalingMode(pokeballImg, BitmapScalingMode.HighQuality);
+        var closeBtn = new Button
+        {
+            Content = pokeballImg,
+            Style = (Style)_styles["PtPokeballButton"],
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+        Tip(closeBtn, "Tutup tray");
+        AutomationPropertiesHelper.SetName(closeBtn, "Tutup tray");
+        closeBtn.Click += (_, _) => AnimateClose();
+        tools.Children.Add(closeBtn);
+
+        Grid.SetColumn(tools, 1);
+        topBarGrid.Children.Add(tools);
+        Grid.SetRow(topBarGrid, 0);
+        mainGrid.Children.Add(topBarGrid);
+
+        // ---- Content --------------------------------------------------------------------------
+        var contentGrid = new Grid { ClipToBounds = false };
+        _listBox = new ListBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            SelectionMode = SelectionMode.Extended,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            FocusVisualStyle = null,
+            ItemContainerStyle = (Style)_styles["PtListItem"]
+        };
+        _listBox.SetValue(ScrollViewer.CanContentScrollProperty, false);
+        ApplyListLayout();
+
+        _listBox.PreviewMouseLeftButtonDown += OnListBoxPreviewMouseLeftButtonDown;
+        _listBox.PreviewMouseMove += OnListBoxPreviewMouseMove;
+        _listBox.PreviewMouseLeftButtonUp += OnListBoxPreviewMouseLeftButtonUp;
+        _listBox.PreviewMouseWheel += OnListBoxPreviewMouseWheel;
+        _listBox.SelectionChanged += (_, _) => UpdateSelectionVisuals();
+
+        _overlayCanvas = new Canvas { IsHitTestVisible = false, ClipToBounds = true };
+        _marqueeBorder = new Border
+        {
+            Background = MarqueeFill,
+            BorderBrush = Accent,
+            BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(3),
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false
+        };
+        _overlayCanvas.Children.Add(_marqueeBorder);
+
+        _emptyPanel = CreateEmptyPanel();
+        _dropOverlay = CreateDropOverlay();
+        (_toast, _toastText, _toastProgress, _toastShift) = CreateToast();
+
+        contentGrid.Children.Add(_listBox);
+        contentGrid.Children.Add(_overlayCanvas);
+        contentGrid.Children.Add(_emptyPanel);
+        contentGrid.Children.Add(_dropOverlay);
+        contentGrid.Children.Add(_toast);
+        Grid.SetRow(contentGrid, 2);
+        mainGrid.Children.Add(contentGrid);
+
+        _rootBorder.Child = mainGrid;
+        _windowCanvas.Children.Add(_shadowHost);
+        _windowCanvas.Children.Add(_trayHost);
+
+        _genieLayer = new Canvas { Width = Width, Height = Height, IsHitTestVisible = false };
+        _windowCanvas.Children.Add(_genieLayer);
+        Content = _windowCanvas;
+
+        // The tray itself is a drop target (not only the pet).
+        AllowDrop = true;
+        DragEnter += OnTrayDragEnter;
+        DragOver += OnTrayDragOver;
+        DragLeave += OnTrayDragLeave;
+        Drop += OnTrayDrop;
+
+        RebuildItems();
+
+        _store.Changed += OnStoreChanged;
+        Closed += (_, _) =>
+        {
+            CompositionTarget.Rendering -= OnGenieFrame;
+            _store.Changed -= OnStoreChanged;
+            _toastTimer?.Stop();
+        };
+        KeyDown += OnDrawerKeyDown;
+        Deactivated += (_, _) =>
+        {
+            if (!_isDraggingOut && !_isAreaSelecting && IsLoaded && !_isClosingAnimated)
+            {
+                AnimateClose();
+            }
+        };
+
+        _trayHost.Opacity = 0;
+        Loaded += (_, _) => RunGenieOpen();
+    }
+
+    public int SelectedItemCount => _listBox.SelectedItems.Count;
+    public bool IsDraggingOut => _isDraggingOut;
+    public bool IsAreaSelecting => _isAreaSelecting;
+
+    /// <summary>
+    /// Screen rectangle of the visible tray in DEVICE pixels (same space as low-level mouse hooks),
+    /// excluding the transparent shadow and genie margins of the window.
+    /// </summary>
+    public Rect GetTrayScreenRectPx()
+    {
+        try
+        {
+            Point tl = _trayHost.PointToScreen(new Point(0, 0));
+            Point br = _trayHost.PointToScreen(new Point(TrayW, TrayH));
+            return new Rect(tl, br);
+        }
+        catch
+        {
+            return Rect.Empty;
+        }
+    }
+
+    // =====================================================================================
+    // Positioning
+    // =====================================================================================
+
+    private void PositionWindow(Rect petRect)
+    {
+        Rect work = GetWorkAreaForPoint(new Point(petRect.Left + petRect.Width / 2, petRect.Top + petRect.Height / 2));
+
+        double petCx = petRect.Left + petRect.Width / 2.0;
+        double trayLeft = petCx - TrayW / 2.0;
+        trayLeft = Math.Max(work.Left + 8, Math.Min(trayLeft, work.Right - TrayW - 8));
+
+        double trayTop = petRect.Top - TrayH - PetGap;
+        _trayAbove = true;
+        if (trayTop < work.Top + 8)
+        {
+            _trayAbove = false;
+            trayTop = petRect.Bottom + PetGap;
+            if (trayTop + TrayH > work.Bottom - 8)
+            {
+                trayTop = work.Bottom - TrayH - 8;
+            }
+        }
+
+        double anchorY = _trayAbove ? petRect.Top + PetAnchorInset : petRect.Bottom - PetAnchorInset;
+        double winLeft = trayLeft - ShadowPad;
+        double winTop, winBottom;
+        if (_trayAbove)
+        {
+            winTop = trayTop - ShadowPad;
+            winBottom = Math.Max(trayTop + TrayH + ShadowPad, anchorY);
+        }
+        else
+        {
+            winTop = Math.Min(trayTop - ShadowPad, anchorY);
+            winBottom = trayTop + TrayH + ShadowPad;
+        }
+
+        Left = winLeft;
+        Top = winTop;
+        Width = TrayW + ShadowPad * 2;
+        Height = winBottom - winTop;
+
+        _trayTopWin = trayTop - winTop;
+        double anchorYWin = anchorY - winTop;
+        if (_trayAbove)
+        {
+            _regionTop = _trayTopWin;
+            _regionH = Math.Max(TrayH, anchorYWin - _trayTopWin);
+        }
+        else
+        {
+            _regionTop = Math.Min(anchorYWin, _trayTopWin);
+            _regionH = Math.Max(TrayH, _trayTopWin + TrayH - _regionTop);
+        }
+        _petDx = petCx - (trayLeft + TrayW / 2.0);
+    }
+
+    private static Rect GetWorkAreaForPoint(Point dipPoint)
+    {
+        try
+        {
+            Matrix toDevice = Matrix.Identity;
+            var main = Application.Current?.MainWindow;
+            var src = main != null ? PresentationSource.FromVisual(main) : null;
+            if (src?.CompositionTarget != null)
+            {
+                toDevice = src.CompositionTarget.TransformToDevice;
+            }
+
+            var px = toDevice.Transform(dipPoint);
+            var hMon = Interop.NativeMethods.MonitorFromPoint(
+                new Interop.NativeMethods.POINT { X = (int)px.X, Y = (int)px.Y },
+                Interop.NativeMethods.MONITOR_DEFAULTTONEAREST);
+            var mi = new Interop.NativeMethods.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Interop.NativeMethods.MONITORINFO>() };
+            if (hMon != IntPtr.Zero && Interop.NativeMethods.GetMonitorInfo(hMon, ref mi))
+            {
+                var fromDevice = toDevice;
+                fromDevice.Invert();
+                Point tl = fromDevice.Transform(new Point(mi.rcWork.left, mi.rcWork.top));
+                Point br = fromDevice.Transform(new Point(mi.rcWork.right, mi.rcWork.bottom));
+                return new Rect(tl, br);
+            }
+        }
+        catch { }
+        return SystemParameters.WorkArea;
+    }
+
+    // =====================================================================================
+    // Genie animation
+    // =====================================================================================
+
+    private static bool ReducedMotion => !SystemParameters.ClientAreaAnimation;
+
+    // ---- Genie driver ---------------------------------------------------------------------
+    // One continuous progress value t (0 = inside the pet, 1 = full tray) drives everything, sampled
+    // on every rendered frame (CompositionTarget.Rendering) from real elapsed time, so there are no
+    // separate clocks to drift apart. Each slice is a Rectangle filled with an ImageBrush whose
+    // Viewbox picks exactly its own band of the snapshot, so the GPU draws each pixel once
+    // (the previous version drew the full snapshot into every slice and clipped it).
+    private sealed class GenieSlice
+    {
+        public Rectangle Rect = null!;
+        public ImageBrush Brush = null!;
+        public MatrixTransform Xf = null!;
+        public double WinY;      // slice top in window coordinates
+        public double K;         // 0 at the tray's far edge, 1 at the pet
+        public double FunnelSx;  // width factor inside the funnel
+        public double FunnelDx;  // horizontal drift towards the pet
+    }
+
+    private readonly List<GenieSlice> _slices = new();
+    private double _genieStepDip = GenieStep; // slice height snapped to whole device pixels
+    private double _genieHidden;            // flow offset where the content is fully inside the pet
+    private int _genieDir;                  // +1 opening, -1 closing
+    private double _genieDurMs;
+    private double _genieT;                 // current pose (0 = in the pet, 1 = full tray)
+    private TimeSpan? _genieLastFrame;
+    private Action? _genieDone;
+
+    private const double GenieOpenMs = 640;
+    private const double GenieCloseMs = 540;
+
+    private void RunGenieOpen()
+    {
+        if (ReducedMotion)
+        {
+            _trayHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)));
+            _shadowHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)));
+            return;
+        }
+
+        UpdateLayout();
+        var snapshot = SnapshotTray();
+        if (snapshot == null)
+        {
+            _trayHost.Opacity = 1;
+            _shadowHost.Opacity = 1;
+            return;
+        }
+
+        BuildGenieSlices(snapshot);
+        _genieT = 0;
+        ApplyGenie(0);
+        StartGenie(+1, GenieOpenMs, OnGenieOpened);
+    }
+
+    private void OnGenieOpened()
+    {
+        _trayHost.Opacity = 1;
+        _shadowHost.Opacity = 1;
+        ClearGenie();
+    }
+
+    public bool IsClosing => _isClosingAnimated;
+
+    /// <summary>
+    /// Called when the pet is clicked while the tray is still being sucked in: reverses the genie
+    /// from its current pose so the tray comes straight back out, without waiting for the close.
+    /// </summary>
+    public bool TryReopen()
+    {
+        if (!_isClosingAnimated || !IsLoaded) return false;
+        _isClosingAnimated = false;
+
+        if (_slices.Count > 0)
+        {
+            StartGenie(+1, GenieOpenMs, OnGenieOpened);
+        }
+        else
+        {
+            // reduced-motion fade path
+            _trayHost.BeginAnimation(OpacityProperty, new DoubleAnimation(_trayHost.Opacity, 1, TimeSpan.FromMilliseconds(120)));
+            _shadowHost.BeginAnimation(OpacityProperty, new DoubleAnimation(_shadowHost.Opacity, 1, TimeSpan.FromMilliseconds(120)));
+        }
+        Activate();
+        return true;
+    }
+
+    public void AnimateClose(Action? onClosed = null)
+    {
+        if (_isClosingAnimated) return;
+        _isClosingAnimated = true;
+        _toastTimer?.Stop();
+
+        void Finish()
+        {
+            try
+            {
+                onClosed?.Invoke();
+                Close();
+            }
+            catch { }
+        }
+
+        if (ReducedMotion || !IsLoaded)
+        {
+            var fade = new DoubleAnimation(_trayHost.Opacity, 0, TimeSpan.FromMilliseconds(120));
+            fade.Completed += (_, _) => Finish();
+            _trayHost.BeginAnimation(OpacityProperty, fade);
+            _shadowHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)));
+            return;
+        }
+
+        // Still opening? Reverse from the current pose instead of restarting.
+        if (_genieRunning && _slices.Count > 0)
+        {
+            StartGenie(-1, GenieCloseMs, Finish);
+            return;
+        }
+
+        StopGenie();
+        _trayHost.BeginAnimation(OpacityProperty, null);
+        _trayHost.Opacity = 1;
+        var snapshot = SnapshotTray();
+        if (snapshot == null)
+        {
+            Finish();
+            return;
+        }
+
+        BuildGenieSlices(snapshot);
+        _genieT = 1;
+        ApplyGenie(1);
+        _trayHost.Opacity = 0;
+        StartGenie(-1, GenieCloseMs, Finish);
+    }
+
+    private void StartGenie(int dir, double durMs, Action onDone)
+    {
+        _genieDir = dir;
+        _genieDurMs = durMs;
+        _genieLastFrame = null;
+        _genieDone = onDone;
+        _genieRunning = true;
+        CompositionTarget.Rendering -= OnGenieFrame;
+        CompositionTarget.Rendering += OnGenieFrame;
+    }
+
+    private void StopGenie()
+    {
+        CompositionTarget.Rendering -= OnGenieFrame;
+        ClearGenie();
+    }
+
+    private void ClearGenie()
+    {
+        _slices.Clear();
+        _genieLayer.Children.Clear();
+        _genieRunning = false;
+    }
+
+    private void OnGenieFrame(object? sender, EventArgs e)
+    {
+        if (e is not RenderingEventArgs re) return;
+        if (_genieLastFrame == re.RenderingTime) return; // Rendering can fire more than once per frame
+
+        // Integrate the pose from real frame time; this lets the animation reverse mid-way seamlessly.
+        if (_genieLastFrame is TimeSpan last)
+        {
+            double dt = (re.RenderingTime - last).TotalMilliseconds;
+            _genieT = Clamp01(_genieT + _genieDir * dt / _genieDurMs);
+        }
+        _genieLastFrame = re.RenderingTime;
+        ApplyGenie(_genieT);
+
+        if ((_genieDir > 0 && _genieT >= 1) || (_genieDir < 0 && _genieT <= 0))
+        {
+            CompositionTarget.Rendering -= OnGenieFrame;
+            var done = _genieDone;
+            _genieDone = null;
+            done?.Invoke();
+        }
+    }
+
+    private static double Clamp01(double x) => x < 0 ? 0 : x > 1 ? 1 : x;
+    private static double EaseInOutCubic(double x) => x < 0.5 ? 4 * x * x * x : 1 - Math.Pow(-2 * x + 2, 3) / 2;
+    private static double EaseOutCubic(double x) => 1 - Math.Pow(1 - x, 3);
+    private static double SmoothStep(double x) => x * x * (3 - 2 * x);
+
+    /// <summary>
+    /// Pose of the genie at progress t.
+    ///  - Flow (t 0 to 0.74): the content slides out of the pet through the funnel (ease in-out).
+    ///  - Fan  (t 0.36 to 1): the funnel relaxes into the rectangle, starting at the far edge and
+    ///    rolling towards the pet, so the curve "unbends" like macOS instead of snapping open.
+    /// Closing plays the same pose backwards: the pet side pinches first, then the content is sucked in.
+    /// </summary>
+    private void ApplyGenie(double t)
+    {
+        // The shadow is not part of the snapshot; it fades with the last stretch of the pose so the
+        // hand-over to the live tray (and back) has no visible step.
+        _shadowHost.Opacity = SmoothStep(Clamp01((t - 0.72) / 0.28));
+
+        double flow = EaseInOutCubic(Clamp01(t / 0.74));
+        double offset = _genieHidden * (1 - flow);
+        double cx = TrayW / 2;
+
+        foreach (var sl in _slices)
+        {
+            double start = 0.36 + 0.30 * sl.K;
+            double fan = SmoothStep(EaseOutCubic(Clamp01((t - start) / 0.34)));
+            double sx = sl.FunnelSx + (1 - sl.FunnelSx) * fan;
+            double dx = sl.FunnelDx * (1 - fan);
+
+            // Which band of the tray snapshot is visible in this slice right now
+            double contentY = sl.WinY - _trayTopWin - offset;
+            if (contentY + _genieStepDip <= 0 || contentY >= TrayH)
+            {
+                if (sl.Rect.Visibility != Visibility.Hidden) sl.Rect.Visibility = Visibility.Hidden;
+                continue;
+            }
+            if (sl.Rect.Visibility != Visibility.Visible) sl.Rect.Visibility = Visibility.Visible;
+
+            sl.Brush.Viewbox = new Rect(0, contentY, TrayW, _genieStepDip);
+            // scale around the slice centre, then drift towards the pet
+            sl.Xf.Matrix = new Matrix(sx, 0, 0, 1, cx * (1 - sx) + dx, 0);
+        }
+    }
+
+    /// <summary>Renders the glass tray (without shadow) into a bitmap at the window's DPI.</summary>
+    private BitmapSource? SnapshotTray()
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            int pw = (int)Math.Ceiling(TrayW * dpi.DpiScaleX);
+            int ph = (int)Math.Ceiling(TrayH * dpi.DpiScaleY);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                var vb = new VisualBrush(_rootBorder)
+                {
+                    Stretch = Stretch.Fill,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    Viewbox = new Rect(0, 0, TrayW, TrayH)
+                };
+                dc.DrawRectangle(vb, null, new Rect(0, 0, TrayW, TrayH));
+            }
+            var rtb = new RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+            return rtb;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Builds the slice stack covering the region between the tray's far edge and the pet,
+    /// shaped as genie.js's sine funnel (full width at the far edge, mouth width at the pet).
+    /// </summary>
+    private void BuildGenieSlices(BitmapSource snapshot)
+    {
+        ClearGenie();
+
+        // Slices sit exactly on the device-pixel grid and touch without overlapping. Overlap would
+        // double-draw the translucent glass (denser, striped bands); gaps would show seams.
+        double scaleY = 1.0;
+        try { scaleY = VisualTreeHelper.GetDpi(this).DpiScaleY; } catch { }
+        int stepPx = Math.Max(1, (int)Math.Round(GenieStep * scaleY));
+        _genieStepDip = stepPx / scaleY;
+        double regionTopSnapped = Math.Round(_regionTop * scaleY) / scaleY;
+
+        int n = (int)Math.Ceiling((_regionH + (_regionTop - regionTopSnapped)) / _genieStepDip);
+        double trayTopInRegion = _trayTopWin - _regionTop;
+        _genieHidden = _trayAbove ? _regionH - trayTopInRegion : -(trayTopInRegion + TrayH);
+
+        for (int i = 0; i < n; i++)
+        {
+            double k = (i + 0.5) / n;
+            if (!_trayAbove) k = 1 - k;
+            double s = (1 - Math.Cos(Math.PI * k)) / 2;
+
+            var brush = new ImageBrush(snapshot)
+            {
+                Stretch = Stretch.Fill,
+                ViewboxUnits = BrushMappingMode.Absolute,
+                TileMode = TileMode.None
+            };
+            RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.Linear);
+            RenderOptions.SetCachingHint(brush, CachingHint.Cache);
+            var xf = new MatrixTransform();
+            var rect = new Rectangle
+            {
+                Width = TrayW,
+                Height = _genieStepDip,
+                Fill = brush,
+                RenderTransform = xf,
+                SnapsToDevicePixels = false
+            };
+            double winY = regionTopSnapped + i * _genieStepDip;
+            Canvas.SetLeft(rect, ShadowPad);
+            Canvas.SetTop(rect, winY);
+            _genieLayer.Children.Add(rect);
+
+            _slices.Add(new GenieSlice
+            {
+                Rect = rect,
+                Brush = brush,
+                Xf = xf,
+                WinY = winY,
+                K = k,
+                FunnelSx = 1 + (GenieMouthW / TrayW - 1) * s,
+                FunnelDx = _petDx * s
+            });
+        }
+    }
+
+    // =====================================================================================
+    // Building items
+    // =====================================================================================
+
+    private void OnStoreChanged()
+    {
+        Dispatcher.InvokeAsync(RebuildItems);
+    }
+
+    private void SetListView(bool list)
+    {
+        _isListView = list;
+        _gridBtn.IsChecked = !list;
+        _listBtn.IsChecked = list;
+        ApplyListLayout();
+        RebuildItems();
+    }
+
+    private void ApplyListLayout()
+    {
+        var panelFactory = new FrameworkElementFactory(typeof(StackPanel));
+        panelFactory.SetValue(StackPanel.OrientationProperty, _isListView ? Orientation.Vertical : Orientation.Horizontal);
+        _listBox.ItemsPanel = new ItemsPanelTemplate(panelFactory);
+        if (_isListView)
+        {
+            ScrollViewer.SetHorizontalScrollBarVisibility(_listBox, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(_listBox, ScrollBarVisibility.Auto);
+            _listBox.Padding = new Thickness(0, 2, 0, 2);
+        }
+        else
+        {
+            ScrollViewer.SetHorizontalScrollBarVisibility(_listBox, ScrollBarVisibility.Auto);
+            ScrollViewer.SetVerticalScrollBarVisibility(_listBox, ScrollBarVisibility.Disabled);
+            // Top/left room so the ✕ (which sits half outside the card corner) never gets clipped
+            _listBox.Padding = new Thickness(8, 12, 6, 0);
+        }
+    }
+
+    private void RebuildItems()
+    {
+        var selectedIds = new HashSet<Guid>(GetSelectedBasketItems().Select(i => i.Id));
+
+        _listBox.Items.Clear();
+        _visuals.Clear();
+
+        int count = _store.Items.Count;
+        int cutCount = _store.Items.Count(i => i.IsCut);
+        _headerCountText.Text = cutCount > 0 ? $"{count} item · {cutCount} cut" : $"{count} item";
+        _emptyPanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _dragAllBtn.IsEnabled = count > 0;
+
+        var newKnown = new HashSet<Guid>();
+        foreach (var item in _store.Items)
+        {
+            newKnown.Add(item.Id);
+            var container = new ListBoxItem
+            {
+                Tag = item,
+                Margin = _isListView ? new Thickness(0, 0, 0, 2) : new Thickness(0, 0, CardGap, 0),
+                Style = (Style)_styles["PtListItem"]
+            };
+            var iv = _isListView ? CreateRow(item, container) : CreateCard(item, container);
+            container.Content = iv.Root;
+            AutomationPropertiesHelper.SetName(container, $"{item.DisplayName}, {item.SizeFormatted}{(item.IsCut ? ", cut" : "")}");
+            _visuals[container] = iv;
+            _listBox.Items.Add(container);
+
+            if (selectedIds.Contains(item.Id))
+            {
+                container.IsSelected = true;
+            }
+
+            bool isNew = _hasBuiltOnce && !_knownIds.Contains(item.Id);
+            if (isNew || _animateInIds.Contains(item.Id))
+            {
+                PlayEnter(iv, _animateInIds.Contains(item.Id) ? _animateInIdsOrder(item.Id) : 0);
+            }
+        }
+
+        _animateInIds.Clear();
+        _knownIds = newKnown;
+        _hasBuiltOnce = true;
+        UpdateSelectionVisuals();
+    }
+
+    // Stagger order for restored items (Undo): their position among the restored set.
+    private int _animateInIdsOrder(Guid id)
+    {
+        int order = 0;
+        foreach (var item in _store.Items)
+        {
+            if (item.Id == id) return order;
+            if (_animateInIds.Contains(item.Id)) order++;
+        }
+        return order;
+    }
+
+    private ItemVisual CreateCard(BasketItem item, ListBoxItem container)
+    {
+        var cat = Categorize(item.DisplayName);
+        var thumbSrc = GetThumb(item.FilePath, 192);
+        bool fill = thumbSrc != null && FillThumbExts.Contains(cat.Ext);
+
+        var scale = new ScaleTransform(1, 1);
+        var shift = new TranslateTransform();
+        var rootTransform = new TransformGroup { Children = { scale, shift } };
+        var root = new Grid
+        {
+            Width = CardW,
+            Height = CardH,
+            Tag = item,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = rootTransform
+        };
+        Tip(root, BuildTooltip(item), 600);
+
+        var ring = new Border
+        {
+            Margin = new Thickness(-3),
+            CornerRadius = new CornerRadius(17),
+            BorderThickness = new Thickness(3),
+            BorderBrush = Brushes.Transparent,
+            IsHitTestVisible = false
+        };
+
+        var lift = new TranslateTransform();
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Background = CardFill,
+            BorderBrush = item.IsCut ? Brushes.Transparent : CardStroke,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6),
+            RenderTransform = lift
+        };
+
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CardThumbH) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var thumbGrid = new Grid();
+        var thumb = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = fill ? new ImageBrush(thumbSrc) { Stretch = Stretch.UniformToFill } : B(0x4D00_0000)
+        };
+        if (!fill && thumbSrc != null)
+        {
+            var icon = new Image { Source = thumbSrc, Width = 36, Height = 36, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
+            thumb.Child = icon;
+        }
+        thumbGrid.Children.Add(thumb);
+
+        if (cat.IsVideo && fill)
+        {
+            thumbGrid.Children.Add(new Border
+            {
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(15),
+                Background = B(0x7300_0000),
+                BorderBrush = B(0x4DFF_FFFF),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = GlyphPlay,
+                    FontFamily = IconFont,
+                    FontSize = 11,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(2, 0, 0, 0)
+                }
+            });
+        }
+
+        thumbGrid.Children.Add(CreateBadge(cat, 9.5, new Thickness(6, 6, 0, 0), HorizontalAlignment.Left, VerticalAlignment.Top));
+        if (item.IsCut)
+        {
+            thumbGrid.Children.Add(CreateCutMark());
+        }
+        Grid.SetRow(thumbGrid, 0);
+        grid.Children.Add(thumbGrid);
+
+        var name = new TextBlock
+        {
+            Text = FitMiddle(item.DisplayName, CardW - 14, 11.5, FontWeights.SemiBold),
+            Foreground = TextBrush,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 11.5,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        Grid.SetRow(name, 2);
+        grid.Children.Add(name);
+
+        var meta = new TextBlock
+        {
+            Text = item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted,
+            Foreground = item.IsCut ? CutText : TextMuted,
+            FontSize = 10.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 1, 0, 0)
+        };
+        Grid.SetRow(meta, 3);
+        grid.Children.Add(meta);
+        card.Child = grid;
+
+        root.Children.Add(ring);
+        root.Children.Add(card);
+        if (item.IsCut)
+        {
+            root.Children.Add(new Rectangle
+            {
+                RadiusX = 14,
+                RadiusY = 14,
+                Stroke = CutDash,
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                IsHitTestVisible = false,
+                RenderTransform = lift
+            });
+        }
+
+        var delete = CreateDeleteButton(item);
+        delete.HorizontalAlignment = HorizontalAlignment.Right;
+        delete.VerticalAlignment = VerticalAlignment.Top;
+        delete.Margin = new Thickness(0, -6, -6, 0);
+        root.Children.Add(delete);
+
+        var iv = new ItemVisual
+        {
+            Item = item,
+            Container = container,
+            Root = root,
+            Card = card,
+            Ring = ring,
+            Delete = delete,
+            Lift = lift,
+            Scale = scale,
+            Shift = shift,
+            IsRow = false
+        };
+        WireHover(iv);
+        delete.Click += (_, e) =>
+        {
+            e.Handled = true;
+            RemoveWithAnimation(new[] { iv });
+        };
+        return iv;
+    }
+
+    private ItemVisual CreateRow(BasketItem item, ListBoxItem container)
+    {
+        var cat = Categorize(item.DisplayName);
+        var thumbSrc = GetThumb(item.FilePath, 96);
+        bool fill = thumbSrc != null && FillThumbExts.Contains(cat.Ext);
+
+        var scale = new ScaleTransform(1, 1);
+        var shift = new TranslateTransform();
+        var root = new Grid
+        {
+            Height = RowH,
+            Tag = item,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new TransformGroup { Children = { scale, shift } }
+        };
+        Tip(root, BuildTooltip(item), 600);
+
+        var bg = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1)
+        };
+        root.Children.Add(bg);
+
+        var g = new Grid { Margin = new Thickness(8, 0, 8, 0) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+
+        var icon = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(6),
+            Background = fill ? new ImageBrush(thumbSrc) { Stretch = Stretch.UniformToFill } : B(0x4000_0000),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (!fill && thumbSrc != null)
+        {
+            icon.Child = new Image { Source = thumbSrc, Width = 18, Height = 18, Stretch = Stretch.Uniform };
+        }
+        Grid.SetColumn(icon, 0);
+        g.Children.Add(icon);
+
+        var name = new TextBlock
+        {
+            Text = item.DisplayName,
+            Foreground = TextBrush,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 10, 0)
+        };
+        Grid.SetColumn(name, 1);
+        g.Children.Add(name);
+
+        var badge = CreateBadge(cat, 9, new Thickness(0), HorizontalAlignment.Left, VerticalAlignment.Center);
+        Grid.SetColumn(badge, 2);
+        g.Children.Add(badge);
+
+        var size = new TextBlock
+        {
+            Text = item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted,
+            Foreground = item.IsCut ? CutText : TextMuted,
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(size, 3);
+        g.Children.Add(size);
+
+        var delete = CreateDeleteButton(item);
+        delete.HorizontalAlignment = HorizontalAlignment.Right;
+        delete.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(delete, 4);
+        g.Children.Add(delete);
+        root.Children.Add(g);
+
+        var iv = new ItemVisual
+        {
+            Item = item,
+            Container = container,
+            Root = root,
+            Card = bg,
+            Delete = delete,
+            Lift = new TranslateTransform(),
+            Scale = scale,
+            Shift = shift,
+            IsRow = true
+        };
+        WireHover(iv);
+        delete.Click += (_, e) =>
+        {
+            e.Handled = true;
+            RemoveWithAnimation(new[] { iv });
+        };
+        return iv;
+    }
+
+    private Button CreateDeleteButton(BasketItem item)
+    {
+        var btn = new Button
+        {
+            Style = (Style)_styles["PtDeleteButton"],
+            Content = GlyphClose,
+            Opacity = 0,
+            IsHitTestVisible = false // only clickable while it is visible
+        };
+        Tip(btn, item.IsCut ? "Batal cut (file asli tetap aman)" : "Hapus dari tray");
+        AutomationPropertiesHelper.SetName(btn, $"Hapus {item.DisplayName} dari tray");
+        return btn;
+    }
+
+    private static Border CreateBadge(TypeCategory cat, double fontSize, Thickness margin, HorizontalAlignment h, VerticalAlignment v)
+    {
+        return new Border
+        {
+            HorizontalAlignment = h,
+            VerticalAlignment = v,
+            Margin = margin,
+            Background = cat.BadgeBg,
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 2, 6, 2),
+            Child = new TextBlock
+            {
+                Text = cat.Label,
+                Foreground = cat.BadgeFg,
+                FontWeight = FontWeights.Bold,
+                FontSize = fontSize
+            }
+        };
+    }
+
+    private static Border CreateCutMark()
+    {
+        return new Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            Background = CutOrange,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 6, 6),
+            Child = new TextBlock
+            {
+                Text = GlyphCut,
+                FontFamily = IconFont,
+                FontSize = 11,
+                Foreground = B(0xFF1C_1C1E),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
+    private static string BuildTooltip(BasketItem item) =>
+        $"{item.DisplayName}\nUkuran: {item.SizeFormatted}\nMode: {item.ModeBadge} ({item.SourceTag})\nPath: {item.FilePath}";
+
+    private BitmapSource? GetThumb(string path, int size)
+    {
+        string key = $"{size}|{path}";
+        if (_thumbCache.TryGetValue(key, out var cached)) return cached;
+        var src = ThumbnailProvider.GetThumbnail(path, size);
+        _thumbCache[key] = src;
+        return src;
+    }
+
+    // =====================================================================================
+    // Item states & animations
+    // =====================================================================================
+
+    private void WireHover(ItemVisual iv)
+    {
+        iv.Root.MouseEnter += (_, _) =>
+        {
+            if (iv.IsLeaving) return;
+            iv.IsHover = true;
+            ApplyVisualState(iv);
+            iv.Delete.IsHitTestVisible = true;
+            iv.Delete.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+            if (!iv.IsRow)
+            {
+                iv.Lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-3, TimeSpan.FromMilliseconds(160))
+                {
+                    EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.6 }
+                });
+            }
+        };
+        iv.Root.MouseLeave += (_, _) =>
+        {
+            iv.IsHover = false;
+            ApplyVisualState(iv);
+            iv.Delete.IsHitTestVisible = false;
+            iv.Delete.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)));
+            if (!iv.IsRow)
+            {
+                iv.Lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
+            }
+        };
+    }
+
+    private void ApplyVisualState(ItemVisual iv)
+    {
+        bool selected = iv.Container.IsSelected;
+        if (iv.IsRow)
+        {
+            iv.Card.Background = selected ? RowFillSelected : iv.IsHover ? RowFillHover : Brushes.Transparent;
+            iv.Card.BorderBrush = selected ? RowStrokeSelected : Brushes.Transparent;
+            return;
+        }
+
+        if (selected)
+        {
+            iv.Card.Background = AccentFill;
+            iv.Card.BorderBrush = Accent;
+            if (iv.Ring != null) iv.Ring.BorderBrush = AccentRing;
+        }
+        else
+        {
+            iv.Card.Background = iv.IsHover ? CardFillHover : CardFill;
+            iv.Card.BorderBrush = iv.Item.IsCut ? Brushes.Transparent : CardStroke;
+            if (iv.Ring != null) iv.Ring.BorderBrush = Brushes.Transparent;
+        }
+    }
+
+    private static void PlayEnter(ItemVisual iv, int order)
+    {
+        var begin = TimeSpan.FromMilliseconds(order * 40);
+        var dur = TimeSpan.FromMilliseconds(380);
+        iv.Root.Opacity = 0;
+        iv.Root.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = begin });
+        if (iv.IsRow)
+        {
+            iv.Shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-12, 0, TimeSpan.FromMilliseconds(300))
+            {
+                BeginTime = begin,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+            return;
+        }
+        var back = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 };
+        iv.Scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.82, 1, dur) { BeginTime = begin, EasingFunction = back });
+        iv.Scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.82, 1, dur) { BeginTime = begin, EasingFunction = back });
+        iv.Shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, dur)
+        {
+            BeginTime = begin,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        });
+    }
+
+    /// <summary>Plays the leave animation (shrink, fade, collapse the gap) then calls onDone once for all.</summary>
+    private void PlayLeave(IReadOnlyList<ItemVisual> visuals, Action onDone)
+    {
+        if (visuals.Count == 0)
+        {
+            onDone();
+            return;
+        }
+
+        int remaining = visuals.Count;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        for (int i = 0; i < visuals.Count; i++)
+        {
+            var iv = visuals[i];
+            iv.IsLeaving = true;
+            iv.Delete.IsHitTestVisible = false;
+            var begin = TimeSpan.FromMilliseconds(i * 35);
+            var dur = TimeSpan.FromMilliseconds(220);
+
+            iv.Root.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140)) { BeginTime = begin });
+            ThicknessAnimation marginAnim;
+            DoubleAnimation sizeAnim;
+            if (iv.IsRow)
+            {
+                iv.Shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(16, dur) { BeginTime = begin, EasingFunction = ease });
+                sizeAnim = new DoubleAnimation(RowH, 0, dur) { BeginTime = begin, EasingFunction = ease };
+                marginAnim = new ThicknessAnimation(new Thickness(0), dur) { BeginTime = begin };
+                iv.Root.BeginAnimation(HeightProperty, sizeAnim);
+            }
+            else
+            {
+                iv.Scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.7, dur) { BeginTime = begin, EasingFunction = ease });
+                iv.Scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.7, dur) { BeginTime = begin, EasingFunction = ease });
+                sizeAnim = new DoubleAnimation(CardW, 0, dur) { BeginTime = begin, EasingFunction = ease };
+                marginAnim = new ThicknessAnimation(new Thickness(0), dur) { BeginTime = begin };
+                iv.Root.BeginAnimation(WidthProperty, sizeAnim);
+            }
+            marginAnim.Completed += (_, _) =>
+            {
+                remaining--;
+                if (remaining == 0) onDone();
+            };
+            iv.Container.BeginAnimation(MarginProperty, marginAnim);
+        }
+    }
+
+    private void RemoveWithAnimation(IReadOnlyList<ItemVisual> visuals)
+    {
+        var items = visuals.Select(v => v.Item).ToList();
+        PlayLeave(visuals, () => _store.RemoveManyFromDrawer(items));
+    }
+
+    private void ClearWithUndo()
+    {
+        var selected = GetSelectedBasketItems();
+        var targets = selected.Count > 0 ? selected : _store.Items.ToList();
+        if (targets.Count == 0) return;
+
+        var removed = targets.Select(t => (t, _store.Items.IndexOf(t))).ToList();
+        var visuals = _visuals.Values.Where(v => targets.Contains(v.Item)).OrderBy(v => _store.Items.IndexOf(v.Item)).ToList();
+
+        PlayLeave(visuals, () =>
+        {
+            if (targets.Count == _store.Items.Count) _store.ClearAllFromDrawer();
+            else _store.RemoveManyFromDrawer(targets);
+            _lastCleared = removed;
+            ShowToast($"{removed.Count} file dikosongkan dari tray");
+        });
+    }
+
+    private void Undo()
+    {
+        if (_lastCleared.Count == 0) return;
+        foreach (var (item, _) in _lastCleared) _animateInIds.Add(item.Id);
+        var restore = _lastCleared;
+        _lastCleared = new();
+        HideToast();
+        _store.RestoreItems(restore);
+    }
+
+    // =====================================================================================
+    // Toast, empty state, drop overlay
+    // =====================================================================================
+
+    private (Border, TextBlock, ScaleTransform, TranslateTransform) CreateToast()
+    {
+        var text = new TextBlock
+        {
+            Foreground = TextBrush,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        var undoBtn = new Button { Content = "Urungkan", Style = (Style)_styles["PtAccentButton"] };
+        undoBtn.Click += (_, _) => Undo();
+
+        var progress = new ScaleTransform(1, 1);
+        var bar = new Border
+        {
+            Height = 2,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = B(0xFF4D_A3FF),
+            RenderTransformOrigin = new Point(0, 0.5),
+            RenderTransform = progress
+        };
+
+        var shift = new TranslateTransform();
+        var grid = new Grid();
+        grid.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(14, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { text, undoBtn }
+        });
+        grid.Children.Add(bar);
+
+        var toast = new Border
+        {
+            Height = 42,
+            CornerRadius = new CornerRadius(21),
+            Background = B(0xFA1E_1E22),
+            BorderBrush = B(0x24FF_FFFF),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 10),
+            ClipToBounds = true,
+            Visibility = Visibility.Collapsed,
+            RenderTransform = shift,
+            Child = grid,
+            Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 18, ShadowDepth = 4, Direction = 270, Opacity = 0.45 }
+        };
+        return (toast, text, progress, shift);
+    }
+
+    private void ShowToast(string message)
+    {
+        _toastText.Text = message;
+        _toast.Visibility = Visibility.Visible;
+        _toast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        _toastShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(320))
+        {
+            EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 }
+        });
+        _toastProgress.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, 0, TimeSpan.FromSeconds(5)));
+
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer?.Stop();
+            _lastCleared = new();
+            HideToast();
+        };
+        _toastTimer.Start();
+    }
+
+    private void HideToast()
+    {
+        _toastTimer?.Stop();
+        if (_toast.Visibility != Visibility.Visible) return;
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
+        fade.Completed += (_, _) => _toast.Visibility = Visibility.Collapsed;
+        _toast.BeginAnimation(OpacityProperty, fade);
+        _toastShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, TimeSpan.FromMilliseconds(180)));
+    }
+
+    private Grid CreateEmptyPanel()
+    {
+        var panel = new Grid { IsHitTestVisible = false, Margin = new Thickness(4, 2, 4, 4) };
+        panel.Children.Add(new Rectangle
+        {
+            RadiusX = 14,
+            RadiusY = 14,
+            Stroke = B(0x2EFF_FFFF),
+            StrokeThickness = 1.5,
+            StrokeDashArray = new DoubleCollection { 4, 3 }
+        });
+
+        var nudge = new TranslateTransform();
+        var iconBox = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(12),
+            Background = B(0x14FF_FFFF),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 8),
+            Child = new TextBlock
+            {
+                Text = GlyphDrop,
+                FontFamily = IconFont,
+                FontSize = 18,
+                Foreground = B(0xFFE5_E5EA),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                RenderTransform = nudge
+            }
+        };
+        nudge.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, 3, TimeSpan.FromMilliseconds(1100))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        });
+
+        var sub = new TextBlock
+        {
+            Foreground = TextMuted,
+            FontSize = 11.5,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 460,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        sub.Inlines.Add(new Run("Tarik file ke sini atau ke pet. Saat sedang drag, tekan "));
+        sub.Inlines.Add(new InlineUIContainer(new Border
+        {
+            Background = B(0x24FF_FFFF),
+            BorderBrush = B(0x2EFF_FFFF),
+            BorderThickness = new Thickness(1, 1, 1, 2),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(5, 0, 5, 0),
+            Margin = new Thickness(1, 0, 1, -3),
+            Child = new TextBlock { Text = "C", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
+        }));
+        sub.Inlines.Add(new Run(" untuk tangkap cepat."));
+
+        panel.Children.Add(new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                iconBox,
+                new TextBlock
+                {
+                    Text = "Tray masih kosong",
+                    Foreground = TextBrush,
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 13,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 4)
+                },
+                sub
+            }
+        });
+        return panel;
+    }
+
+    private static Grid CreateDropOverlay()
+    {
+        var overlay = new Grid { IsHitTestVisible = false, Visibility = Visibility.Collapsed, Margin = new Thickness(2, 0, 2, 2) };
+        overlay.Children.Add(new Rectangle
+        {
+            RadiusX = 14,
+            RadiusY = 14,
+            Fill = B(0x290A_84FF),
+            Stroke = B(0xFF4D_A3FF),
+            StrokeThickness = 1.5,
+            StrokeDashArray = new DoubleCollection { 4, 3 }
+        });
+        overlay.Children.Add(new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = GlyphDrop,
+                    FontFamily = IconFont,
+                    FontSize = 20,
+                    Foreground = B(0xFFCF_E4FF),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 6)
+                },
+                new TextBlock
+                {
+                    Text = "Lepas untuk simpan ke tray",
+                    Foreground = B(0xFFCF_E4FF),
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold
+                }
+            }
+        });
+        return overlay;
+    }
+
+    private void SetDropHighlight(bool on)
+    {
+        if (on == (_dropOverlay.Visibility == Visibility.Visible)) return;
+        _dropOverlay.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _dropGlow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _rootBorder.BorderBrush = on ? B(0xE60A_84FF) : TrayStroke;
+        if (on)
+        {
+            _dropOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
+        }
+    }
+
+    private void OnTrayDragEnter(object sender, DragEventArgs e) => OnTrayDragOver(sender, e);
+
+    private void OnTrayDragOver(object sender, DragEventArgs e)
+    {
+        if (_isDraggingOut || _ingestDrop == null || _genieRunning || _isClosingAnimated)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+        bool shift = e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey);
+        e.Effects = shift && e.AllowedEffects.HasFlag(DragDropEffects.Move) ? DragDropEffects.Move : DragDropEffects.Copy;
+        SetDropHighlight(true);
+        e.Handled = true;
+    }
+
+    private void OnTrayDragLeave(object sender, DragEventArgs e)
+    {
+        // DragLeave also fires when moving between child elements; only clear when really outside the tray.
+        Point p = e.GetPosition(_trayHost);
+        if (p.X < 0 || p.Y < 0 || p.X > TrayW || p.Y > TrayH)
+        {
+            SetDropHighlight(false);
+        }
+    }
+
+    private async void OnTrayDrop(object sender, DragEventArgs e)
+    {
+        SetDropHighlight(false);
+        if (_ingestDrop == null || _isDraggingOut) return;
+        e.Handled = true;
+        try
+        {
+            bool shift = e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey);
+            await _ingestDrop(e.Data, shift);
+        }
+        catch { }
+    }
+
+    // =====================================================================================
+    // Header / selection
+    // =====================================================================================
+
+    private void UpdateSelectionVisuals()
+    {
+        foreach (var iv in _visuals.Values)
+        {
+            ApplyVisualState(iv);
+        }
+
+        int selectedCount = _listBox.SelectedItems.Count;
+        _selectionChip.Visibility = selectedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _selectionChipText.Text = $"{selectedCount} dipilih";
+        Tip(_clearBtn, selectedCount > 0 ? "Hapus yang dipilih" : "Kosongkan tray");
+        Tip(_dragAllBtn, selectedCount > 0 ? "Tahan & seret yang dipilih keluar" : "Tahan & seret semua file keluar");
+    }
+
+    public void UpdateMoveToggleButtonVisual(bool isPaused)
+    {
+        _toggleMoveBtn.Content = isPaused ? GlyphPlay : GlyphPause;
+        string tip = isPaused ? "Jalankan pet" : "Diamkan pet";
+        Tip(_toggleMoveBtn, tip);
+        AutomationPropertiesHelper.SetName(_toggleMoveBtn, tip);
+    }
+
+    private Button CreateIconButton(string glyph, string tooltip, bool danger = false)
+    {
+        var btn = new Button
+        {
+            Content = glyph,
+            Style = (Style)_styles[danger ? "PtIconButtonDanger" : "PtIconButton"]
+        };
+        Tip(btn, tooltip);
+        AutomationPropertiesHelper.SetName(btn, tooltip);
+        return btn;
+    }
+
+    private ToggleButton CreateSegButton(string glyph, string tooltip)
+    {
+        var btn = new ToggleButton
+        {
+            Content = glyph,
+            Style = (Style)_styles["PtSegButton"]
+        };
+        Tip(btn, tooltip);
+        AutomationPropertiesHelper.SetName(btn, tooltip);
+        return btn;
+    }
+
+    // =====================================================================================
+    // Keyboard
+    // =====================================================================================
+
+    private void OnDrawerKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            if (_isAreaSelecting)
+            {
+                EndAreaSelection();
+            }
+            else if (_listBox.SelectedItems.Count > 0)
+            {
+                _listBox.UnselectAll();
+            }
+            else
+            {
+                AnimateClose();
+            }
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Delete or Key.Back)
+        {
+            var selected = _visuals.Values.Where(v => v.Container.IsSelected).ToList();
+            if (selected.Count > 0)
+            {
+                RemoveWithAnimation(selected);
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            _listBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && _lastCleared.Count > 0)
+        {
+            Undo();
+            e.Handled = true;
+        }
+    }
+
+    // =====================================================================================
+    // Marquee selection & drag-out
+    // =====================================================================================
+
+    public int SelectItemsIntersectingRect(Rect marqueeRect, bool additive = false)
+    {
+        UpdateLayout();
+        if (!additive)
+        {
+            _listBox.UnselectAll();
+        }
+
+        int matched = 0;
+        foreach (var obj in _listBox.Items)
+        {
+            if (obj is not ListBoxItem lbi) continue;
+            Rect cardRect = GetCardBoundsInOverlay(lbi);
+            if (!cardRect.IsEmpty && marqueeRect.IntersectsWith(cardRect))
+            {
+                lbi.IsSelected = true;
+                matched++;
+            }
+        }
+
+        UpdateSelectionVisuals();
+        return matched;
+    }
+
+    private Rect GetCardBoundsInOverlay(ListBoxItem lbi)
+    {
+        if (!lbi.IsVisible || lbi.ActualWidth <= 0 || lbi.ActualHeight <= 0)
+            return Rect.Empty;
+
+        try
+        {
+            FrameworkElement target = (lbi.Content as FrameworkElement) ?? lbi;
+            Point topLeft = target.TranslatePoint(new Point(0, 0), _overlayCanvas);
+            return new Rect(topLeft.X, topLeft.Y, target.ActualWidth, target.ActualHeight);
+        }
+        catch
+        {
+            return Rect.Empty;
+        }
+    }
+
+    private void OnListBoxPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_isListView) return;
+        var sv = FindVisualChild<ScrollViewer>(_listBox);
+        if (sv == null) return;
+        sv.ScrollToHorizontalOffset(sv.HorizontalOffset - e.Delta * 0.6);
+        e.Handled = true;
+    }
+
+    private void OnListBoxPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var sourceDep = e.OriginalSource as DependencyObject;
+
+        if (FindVisualParent<Button>(sourceDep) != null ||
+            FindVisualParent<ScrollBar>(sourceDep) != null)
+        {
+            _dragStartPoint = null;
+            return;
+        }
+
+        var clickedItem = FindVisualParent<ListBoxItem>(sourceDep);
+
+        bool clickedDirectlyOnCard = false;
+        if (clickedItem != null && clickedItem.Content is FrameworkElement cardEl)
+        {
+            Point ptInCard = e.GetPosition(cardEl);
+            clickedDirectlyOnCard = ptInCard.X >= 0 && ptInCard.Y >= 0 &&
+                                    ptInCard.X <= cardEl.ActualWidth && ptInCard.Y <= cardEl.ActualHeight;
+        }
+
+        if (!clickedDirectlyOnCard)
+        {
+            _isAreaSelecting = true;
+            _dragStartPoint = null;
+            _areaSelectOrigin = e.GetPosition(_overlayCanvas);
+
+            _initialSelectedBeforeMarquee.Clear();
+            bool additive = (Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control)) != 0;
+            if (additive)
+            {
+                foreach (var obj in _listBox.SelectedItems)
+                {
+                    if (obj is ListBoxItem selLbi)
+                        _initialSelectedBeforeMarquee.Add(selLbi);
+                }
+            }
+            else
+            {
+                _listBox.UnselectAll();
+            }
+
+            Canvas.SetLeft(_marqueeBorder, _areaSelectOrigin.X);
+            Canvas.SetTop(_marqueeBorder, _areaSelectOrigin.Y);
+            _marqueeBorder.Width = 0;
+            _marqueeBorder.Height = 0;
+            _marqueeBorder.Visibility = Visibility.Visible;
+
+            _listBox.CaptureMouse();
+            UpdateSelectionVisuals();
+            e.Handled = true;
+            return;
+        }
+
+        _isAreaSelecting = false;
+        _dragStartPoint = e.GetPosition(_listBox);
+
+        if (clickedItem != null && clickedItem.IsSelected &&
+            _listBox.SelectedItems.Count > 1 &&
+            (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void OnListBoxPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_isAreaSelecting)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                EndAreaSelection();
+                return;
+            }
+
+            Point currentPt = e.GetPosition(_overlayCanvas);
+            double x = Math.Min(_areaSelectOrigin.X, currentPt.X);
+            double y = Math.Min(_areaSelectOrigin.Y, currentPt.Y);
+            double w = Math.Abs(currentPt.X - _areaSelectOrigin.X);
+            double h = Math.Abs(currentPt.Y - _areaSelectOrigin.Y);
+
+            x = Math.Max(0, x);
+            y = Math.Max(0, y);
+            if (_overlayCanvas.ActualWidth > 0) w = Math.Min(w, _overlayCanvas.ActualWidth - x);
+            if (_overlayCanvas.ActualHeight > 0) h = Math.Min(h, _overlayCanvas.ActualHeight - y);
+
+            Canvas.SetLeft(_marqueeBorder, x);
+            Canvas.SetTop(_marqueeBorder, y);
+            _marqueeBorder.Width = Math.Max(0, w);
+            _marqueeBorder.Height = Math.Max(0, h);
+
+            var marqueeRect = new Rect(x, y, Math.Max(0, w), Math.Max(0, h));
+            foreach (var obj in _listBox.Items)
+            {
+                if (obj is not ListBoxItem lbi) continue;
+                Rect cardRect = GetCardBoundsInOverlay(lbi);
+                bool intersects = !cardRect.IsEmpty && marqueeRect.IntersectsWith(cardRect);
+                bool shouldSelect = intersects || _initialSelectedBeforeMarquee.Contains(lbi);
+                if (lbi.IsSelected != shouldSelect)
+                {
+                    lbi.IsSelected = shouldSelect;
+                }
+            }
+
+            UpdateSelectionVisuals();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.LeftButton != MouseButtonState.Pressed || !_dragStartPoint.HasValue || _isDraggingOut)
+            return;
+
+        var currentPos = e.GetPosition(_listBox);
+        var delta = currentPos - _dragStartPoint.Value;
+        if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance)
+        {
+            return;
+        }
+
+        var selectedBasketItems = GetSelectedBasketItems();
+        if (selectedBasketItems.Count == 0)
+            return;
+
+        _isDraggingOut = true;
+        try
+        {
+            DragOutService.StartDragOut(_listBox, selectedBasketItems, _store);
+        }
+        finally
+        {
+            _isDraggingOut = false;
+            _dragStartPoint = null;
+            RebuildItems();
+        }
+    }
+
+    private void OnDragAllPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || !_dragStartPoint.HasValue || _isDraggingOut) return;
+        var delta = e.GetPosition(this) - _dragStartPoint.Value;
+        if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+
+        _isDraggingOut = true;
+        try
+        {
+            var itemsToDrag = GetSelectedBasketItems();
+            if (itemsToDrag.Count == 0) itemsToDrag = _store.Items.ToList();
+            if (itemsToDrag.Count > 0) DragOutService.StartDragOut(this, itemsToDrag, _store);
+        }
+        finally
+        {
+            _isDraggingOut = false;
+            _dragStartPoint = null;
+            RebuildItems();
+        }
+    }
+
+    private void OnListBoxPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_isAreaSelecting)
+        {
+            EndAreaSelection();
+            e.Handled = true;
+        }
+        _dragStartPoint = null;
+    }
+
+    private void EndAreaSelection()
+    {
+        _isAreaSelecting = false;
+        _marqueeBorder.Visibility = Visibility.Collapsed;
+        _initialSelectedBeforeMarquee.Clear();
+        if (_listBox.IsMouseCaptured)
+        {
+            _listBox.ReleaseMouseCapture();
+        }
+        UpdateSelectionVisuals();
+    }
+
+    private List<BasketItem> GetSelectedBasketItems()
+    {
+        var selectedBasketItems = new List<BasketItem>();
+        foreach (var obj in _listBox.SelectedItems)
+        {
+            if (obj is ListBoxItem lbi && lbi.Tag is BasketItem bi)
+            {
+                selectedBasketItems.Add(bi);
+            }
+        }
+        return selectedBasketItems;
+    }
+
+    // =====================================================================================
+    // Helpers
+    // =====================================================================================
+
+    private sealed record TypeCategory(string Ext, string Label, Brush BadgeBg, Brush BadgeFg, bool IsVideo);
+
+    private static TypeCategory Categorize(string fileName)
+    {
+        string ext = Path.GetExtension(fileName).TrimStart('.').ToLowerInvariant();
+        string label = string.IsNullOrEmpty(ext) ? "FILE" : (ext.Length > 4 ? ext[..4] : ext).ToUpperInvariant();
+        (uint bg, uint fg) = ext switch
+        {
+            "png" or "jpg" or "jpeg" or "gif" or "bmp" or "webp" or "svg" or "tif" or "tiff" or "ico" or "heic" => (0x3D40_C8E0u, 0xFFA5_ECF7u),
+            "pdf" => (0x3DFF_6961u, 0xFFFF_B4AEu),
+            "fig" or "psd" or "ai" or "sketch" or "xd" => (0x42BF_5AF2u, 0xFFE3_C1FCu),
+            "zip" or "rar" or "7z" or "tar" or "gz" => (0x33FF_D60Au, 0xFFFF_E566u),
+            "mp4" or "mov" or "avi" or "mkv" or "webm" or "wmv" or "m4v" => (0x425E_9EFFu, 0xFFBB_D5FFu),
+            "mp3" or "wav" or "flac" or "m4a" or "ogg" => (0x42FF_6FB5u, 0xFFFF_C2E0u),
+            "doc" or "docx" or "xls" or "xlsx" or "ppt" or "pptx" or "csv" => (0x3D30_D158u, 0xFFA6_F0BCu),
+            "exe" or "msi" => (0x33A1_A1AAu, 0xFFE5_E5EAu),
+            _ => (0x2EE5_E5EAu, 0xFFF2_F2F7u)
+        };
+        bool isVideo = ext is "mp4" or "mov" or "avi" or "mkv" or "webm" or "wmv" or "m4v";
+        return new TypeCategory(ext, label, B(bg), B(fg), isVideo);
+    }
+
+    /// <summary>Middle-truncates to fit a pixel width, keeping the extension visible.</summary>
+    private string FitMiddle(string name, double maxWidth, double fontSize, FontWeight weight)
+    {
+        if (string.IsNullOrEmpty(name)) return name;
+        var typeface = new Typeface(UiFont, FontStyles.Normal, weight, FontStretches.Normal);
+        double ppd = 1.0;
+        try { ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip; } catch { }
+
+        double Measure(string s) =>
+            new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, fontSize, Brushes.White, ppd).WidthIncludingTrailingWhitespace;
+
+        if (Measure(name) <= maxWidth) return name;
+
+        int dot = name.LastIndexOf('.');
+        string tail = dot > 0 ? name[Math.Max(0, dot - 3)..] : name[^Math.Min(4, name.Length)..];
+        string head = name[..Math.Max(0, name.Length - tail.Length)];
+        while (head.Length > 1 && Measure(head + "…" + tail) > maxWidth)
+        {
+            head = head[..^1];
+        }
+        while (Measure(head + "…" + tail) > maxWidth && tail.Length > 4)
+        {
+            tail = tail[1..];
+        }
+        return head + "…" + tail;
+    }
+
+    /// <summary>
+    /// Attaches (or updates) a tooltip that closes the moment the pointer leaves the element or clicks,
+    /// instead of lingering after mouse-leave.
+    /// </summary>
+    private static void Tip(FrameworkElement fe, string text, int initialDelayMs = 350)
+    {
+        if (fe.ToolTip is ToolTip existing)
+        {
+            existing.Content = text;
+            return;
+        }
+        var tt = new ToolTip { Content = text };
+        fe.ToolTip = tt;
+        ToolTipService.SetInitialShowDelay(fe, initialDelayMs);
+        ToolTipService.SetBetweenShowDelay(fe, 0);
+        ToolTipService.SetShowDuration(fe, 8000);
+        fe.MouseLeave += (_, _) => tt.IsOpen = false;
+        fe.PreviewMouseDown += (_, _) => tt.IsOpen = false;
+    }
+
+    private static SolidColorBrush B(uint argb)
+    {
+        var b = new SolidColorBrush(Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb));
+        b.Freeze();
+        return b;
+    }
+
+    private static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        while (child != null)
+        {
+            if (child is T typed) return typed;
+            child = child is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(child)
+                : LogicalTreeHelper.GetParent(child);
+        }
+        return null;
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T typed) return typed;
+            var deeper = FindVisualChild<T>(child);
+            if (deeper != null) return deeper;
+        }
+        return null;
+    }
+
+    private static class AutomationPropertiesHelper
+    {
+        public static void SetName(DependencyObject element, string name) =>
+            System.Windows.Automation.AutomationProperties.SetName(element, name);
+    }
+}

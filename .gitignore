@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+publish/
+*.binlog
+
+# IDE / user files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.rsuser
+
+# Generated test reports & sandboxes
+full_test_report.txt
+m0_selftest_report.txt
+_test_sandbox_files/
+
+# OS noise
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,463 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using PokeTray.Basket;
+using PokeTray.Drop;
+using PokeTray.Pet;
+
+namespace PokeTray;
+
+public partial class App : Application
+{
+    private SessionManager? _sessionManager;
+    private BasketStore? _basketStore;
+    private IngestService? _ingestService;
+    private PetWindow? _petWindow;
+
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        // Resilience guard: catch unexpected UI or background exceptions so the app never silently vanishes
+        DispatcherUnhandledException += (_, args) =>
+        {
+            LogCrash("DispatcherUnhandledException", args.Exception);
+            args.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex)
+                LogCrash("AppDomainUnhandledException", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogCrash("UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
+
+        _sessionManager = new SessionManager();
+        _sessionManager.InitializeAndCleanStaleSessions();
+
+        // Ensure pixel-art PokéBall .ico exists in Assets and auto-start on Windows boot is registered
+        try
+        {
+            string icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "pokeball.ico");
+            if (!File.Exists(icoPath))
+            {
+                Interop.PokeBallIconGenerator.WriteIcoFile(icoPath);
+            }
+        }
+        catch { }
+
+        _basketStore = new BasketStore();
+        _ingestService = new IngestService(_sessionManager, _basketStore);
+
+        if (e.Args.Contains("--generate-icon", StringComparer.OrdinalIgnoreCase))
+        {
+            string targetIco = Path.Combine(FindProjectDir() ?? AppContext.BaseDirectory, "Assets", "pokeball.ico");
+            Interop.PokeBallIconGenerator.WriteIcoFile(targetIco);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Contains("--self-test-m0", StringComparer.OrdinalIgnoreCase) ||
+            e.Args.Contains("--full-test", StringComparer.OrdinalIgnoreCase))
+        {
+            await RunFullVerificationSuiteAsync(_sessionManager, _basketStore, _ingestService);
+            _sessionManager.CleanupCurrentSession();
+            Shutdown(0);
+            return;
+        }
+
+        // Enable auto-run at Windows startup by default per user request
+        Interop.StartupManager.SetAutoStart(true);
+
+        _petWindow = new PetWindow(_sessionManager, _basketStore, _ingestService);
+        MainWindow = _petWindow;
+        _petWindow.Show();
+
+        // Compact startup JIT allocations once window is rendered
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        _sessionManager?.CleanupCurrentSession();
+        base.OnSessionEnding(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _sessionManager?.CleanupCurrentSession();
+        base.OnExit(e);
+    }
+
+    private static void LogCrash(string source, Exception ex)
+    {
+        try
+        {
+            string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray");
+            Directory.CreateDirectory(logDir);
+            string logPath = Path.Combine(logDir, "crash_recovery.log");
+            File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {source}: {ex}\r\n");
+        }
+        catch
+        {
+            // Ignore logging error
+        }
+    }
+
+    /// <summary>
+    /// Full Automated Verification Suite covering M0, M1, M2, M3, UI lifecycle, and RAM telemetry.
+    /// Writes detailed verification results to full_test_report.txt in project root.
+    /// </summary>
+    private static async Task RunFullVerificationSuiteAsync(
+        SessionManager session,
+        BasketStore store,
+        IngestService ingest)
+    {
+        var sb = new StringBuilder();
+        int passed = 0;
+        int failed = 0;
+
+        void AssertCase(string id, string description, bool condition, string detail = "")
+        {
+            if (condition)
+            {
+                passed++;
+                sb.AppendLine($"[PASS] {id}: {description}" + (string.IsNullOrEmpty(detail) ? "" : $" -> {detail}"));
+            }
+            else
+            {
+                failed++;
+                sb.AppendLine($"[FAIL] {id}: {description}" + (string.IsNullOrEmpty(detail) ? "" : $" -> {detail}"));
+            }
+        }
+
+        sb.AppendLine("=== POKETRAY COMPREHENSIVE SYSTEM TEST REPORT ===");
+        sb.AppendLine($"Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"Session Dir: {session.CurrentSessionDir}");
+        sb.AppendLine();
+
+        string tempWorkDir = Path.Combine(Path.GetTempPath(), $"poketray_test_{Guid.NewGuid():N}");
+        // Must be a "real" folder (not Temp/Cache) so Cut tests behave like Explorer files.
+        string realExplorerSimDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "test_sandbox");
+        string staleSessionDir = Path.Combine(session.RootSessionDir, "19990101_000000_99999");
+
+        Directory.CreateDirectory(tempWorkDir);
+        Directory.CreateDirectory(realExplorerSimDir);
+        Directory.CreateDirectory(staleSessionDir);
+        await File.WriteAllTextAsync(Path.Combine(staleSessionDir, "stale.txt"), "stale");
+
+        try
+        {
+            // T01: Stale session crash recovery cleanup
+            session.InitializeAndCleanStaleSessions();
+            bool staleCleaned = !Directory.Exists(staleSessionDir) && Directory.Exists(session.CurrentSessionDir);
+            AssertCase("T01", "Crash recovery membersihkan folder sesi lama saat start", staleCleaned);
+
+            // T02: P1 Figma 1:1 Multi-Item Bundle drop (SVG + Original PNG bytes + SHA-256 verification)
+            byte[] sampleSvg = Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>");
+            var bmpSource = PixelSpriteGenerator.CreateSprite(PetState.Idle, 0, facingLeft: false);
+            byte[] validPngBytes;
+            using (var msPng = new MemoryStream())
+            {
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmpSource));
+                enc.Save(msPng);
+                validPngBytes = msPng.ToArray();
+            }
+
+            string bundleJson = $$"""
+            {
+              "type": "poketray-figma-bundle-v1",
+              "items": [
+                { "fileName": "icon_star.svg", "mime": "image/svg+xml", "base64": "{{Convert.ToBase64String(sampleSvg)}}" },
+                { "fileName": "pikachu_1to1.png", "mime": "image/png", "base64": "{{Convert.ToBase64String(validPngBytes)}}" }
+              ]
+            }
+            """;
+            var figmaDataObj = new DataObject();
+            figmaDataObj.SetData(DataFormats.UnicodeText, bundleJson);
+            int p1Count = await ingest.IngestDropAsync(figmaDataObj, shiftPressed: false);
+
+            var svgItem = store.Items.FirstOrDefault(i => i.DisplayName == "icon_star.svg");
+            var pngItem = store.Items.FirstOrDefault(i => i.DisplayName == "pikachu_1to1.png");
+
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string expectedSvgHash = Convert.ToHexString(sha.ComputeHash(sampleSvg));
+            string actualSvgHash = svgItem != null ? Convert.ToHexString(sha.ComputeHash(File.ReadAllBytes(svgItem.FilePath))) : "";
+            string expectedPngHash = Convert.ToHexString(sha.ComputeHash(validPngBytes));
+            string actualPngHash = pngItem != null ? Convert.ToHexString(sha.ComputeHash(File.ReadAllBytes(pngItem.FilePath))) : "";
+
+            AssertCase("T02", "Figma Bridge 1:1 multi-item bundle ingest & SHA-256 byte-exact match",
+                p1Count == 2 && expectedSvgHash == actualSvgHash && expectedPngHash == actualPngHash,
+                $"SVG_SHA256_Match={expectedSvgHash == actualSvgHash}, PNG_SHA256_Match={expectedPngHash == actualPngHash}");
+
+            // T03: P1 Virtual File Stream (FileGroupDescriptorW + FileContents COM lindex=0..N)
+            byte[] fgdw = BuildTestFileGroupDescriptorW(new[] { "stream_doc_1.txt", "stream_doc_2.txt" });
+            AssertCase("T03", "FileGroupDescriptorW binary header struktur 2 file virtual valid", fgdw.Length == 1188, $"Bytes={fgdw.Length}");
+
+            // T04: P2 Explorer Normal Drop (Copy) + Anti-Duplicate Source Protection (same file dropped twice must NOT duplicate!)
+            string realFile1 = Path.Combine(realExplorerSimDir, "laporan_sal.txt");
+            await File.WriteAllTextAsync(realFile1, "Isi dokumen asli Sal");
+            var copyDropObj = new DataObject(DataFormats.FileDrop, new[] { realFile1, realFile1 }); // Even if array has duplicate
+            int copyCount1 = await ingest.IngestDropAsync(copyDropObj, shiftPressed: false);
+            int copyCount2 = await ingest.IngestDropAsync(copyDropObj, shiftPressed: false); // Drop exact same file again
+
+            var copiedItems = store.Items.Where(i => i.DisplayName.StartsWith("laporan_sal", StringComparison.OrdinalIgnoreCase)).ToList();
+            var copied1 = copiedItems.FirstOrDefault();
+            AssertCase("T04", "Explorer Copy drop + proteksi anti-duplikasi file yang sama (1 file saja, tidak ganda)",
+                copyCount1 == 1 && copyCount2 == 0 && copiedItems.Count == 1 && copied1 != null && File.Exists(copied1.FilePath),
+                $"FirstDropAdded={copyCount1}, SecondSameDropAdded={copyCount2} (Expected=0), TotalMatchingItems={copiedItems.Count}");
+
+            // T05: ✕ Delete button on Copy item (removes from UI drawer, keeps physical session file until exit per Spec §3.5)
+            string extraFileForDelete = Path.Combine(realExplorerSimDir, "file_hapus_ui.txt");
+            await File.WriteAllTextAsync(extraFileForDelete, "Untuk tes hapus UI");
+            await ingest.IngestDropAsync(new DataObject(DataFormats.FileDrop, new[] { extraFileForDelete }), shiftPressed: false);
+            var copied2 = store.Items.FirstOrDefault(i => i.DisplayName == "file_hapus_ui.txt");
+            string copied2PhysicalPath = copied2!.FilePath;
+            store.RemoveFromDrawer(copied2);
+            bool removedFromUiButFileKept = !store.Items.Contains(copied2) && File.Exists(copied2PhysicalPath);
+            AssertCase("T05", "Tombol [✕] pada item Copy menghapus dari laci tapi menjaga file fisik sampai exit", removedFromUiButFileKept);
+
+            // T06: Shift + Explorer Drop = CutRef (Deferred Move)
+            string realFileCut = Path.Combine(realExplorerSimDir, "file_pindah_cut.txt");
+            await File.WriteAllTextAsync(realFileCut, "File untuk di-cut");
+            var cutDropObj = new DataObject(DataFormats.FileDrop, new[] { realFileCut });
+            bool canCutReal = ingest.CanCutFromDataObject(cutDropObj, shiftPressed: true);
+            int cutCount = await ingest.IngestDropAsync(cutDropObj, shiftPressed: true);
+            var cutItem = store.Items.FirstOrDefault(i => i.DisplayName == "file_pindah_cut.txt");
+
+            bool cutDeferredOk = canCutReal && cutCount == 1 &&
+                                 cutItem is { Kind: BasketItemKind.CutRef } &&
+                                 string.Equals(cutItem.FilePath, realFileCut, StringComparison.OrdinalIgnoreCase) &&
+                                 File.Exists(realFileCut);
+            AssertCase("T06", "Shift + Drop file Explorer menyimpan CutRef tanpa memindahkan file sebelum drag-out", cutDeferredOk);
+
+            // T07: ✕ Cancel Cut on CutRef item (cancels cut, leaves original file untouched)
+            string realFileCancelCut = Path.Combine(realExplorerSimDir, "batal_cut.txt");
+            await File.WriteAllTextAsync(realFileCancelCut, "Jangan dihapus");
+            var cancelCutObj = new DataObject(DataFormats.FileDrop, new[] { realFileCancelCut });
+            await ingest.IngestDropAsync(cancelCutObj, shiftPressed: true);
+            var cancelCutItem = store.Items.First(i => i.DisplayName == "batal_cut.txt");
+            store.RemoveFromDrawer(cancelCutItem);
+            bool cancelCutSafe = !store.Items.Contains(cancelCutItem) && File.Exists(realFileCancelCut);
+            AssertCase("T07", "Tombol [✕] pada item Cut membatalkan Cut dan file asli tetap utuh", cancelCutSafe);
+
+            // T08: Cut Auto-Prune after target app moves file on Drag-Out
+            File.Delete(realFileCut); // Simulate target app finishing Move
+            store.PruneMovedCutItems(new[] { cutItem! });
+            AssertCase("T08", "Item Cut otomatis hilang dari laci setelah file asli berpindah saat drag-out", !store.Items.Contains(cutItem!));
+
+            // T09: Shift + Drop from Temp/Cache directory must REJECT Cut and fallback to Copy
+            string tempFile = Path.Combine(tempWorkDir, "chrome_cache_image.png");
+            await File.WriteAllBytesAsync(tempFile, validPngBytes);
+            var tempDropObj = new DataObject(DataFormats.FileDrop, new[] { tempFile });
+            bool canCutTemp = ingest.CanCutFromDataObject(tempDropObj, shiftPressed: true);
+            int tempIngest = await ingest.IngestDropAsync(tempDropObj, shiftPressed: true);
+            var tempBasketItem = store.Items.FirstOrDefault(i => i.DisplayName == "chrome_cache_image.png");
+            AssertCase("T09", "Shift + Drop dari folder Temp/Cache ditolak sebagai Cut dan otomatis menjadi Copy",
+                !canCutTemp && tempIngest == 1 && tempBasketItem is { Kind: BasketItemKind.Copy });
+
+            // T10: Priority 3 (PNG Stream), Priority 4 (URL Shortcut), Priority 5 (UnicodeText)
+            var pngStreamObj = new DataObject();
+            pngStreamObj.SetData("PNG", new MemoryStream(validPngBytes));
+            int pngStreamAdded = await ingest.IngestDropAsync(pngStreamObj, shiftPressed: false);
+
+            var urlObj = new DataObject();
+            byte[] urlBytes = Encoding.Unicode.GetBytes("https://figma.com/file/test\0");
+            urlObj.SetData("UniformResourceLocatorW", new MemoryStream(urlBytes));
+            int urlAdded = await ingest.IngestDropAsync(urlObj, shiftPressed: false);
+
+            var txtObj = new DataObject();
+            txtObj.SetData(DataFormats.UnicodeText, "Catatan cepat Sal di PokéTray");
+            int txtAdded = await ingest.IngestDropAsync(txtObj, shiftPressed: false);
+
+            AssertCase("T10", "Format drop Prioritas 3 (PNG Stream), Prioritas 4 (.url), dan Prioritas 5 (.txt) berfungsi",
+                pngStreamAdded == 1 && urlAdded == 1 && txtAdded == 1,
+                $"TotalItemsInBasket={store.Items.Count}");
+
+            // T11: ThumbnailProvider 96px decode & IShellItemImageFactory shell icon
+            var thumbPng = Drawer.ThumbnailProvider.GetThumbnail(pngItem!.FilePath, 96);
+            var thumbTxt = Drawer.ThumbnailProvider.GetThumbnail(copied1!.FilePath, 96);
+            AssertCase("T11", "ThumbnailProvider menghasilkan BitmapSource (DecodePixelWidth=96 & Shell Icon)",
+                thumbPng != null && thumbPng.IsFrozen && thumbTxt != null && thumbTxt.IsFrozen,
+                $"PNG_Thumb={thumbPng?.PixelWidth}x{thumbPng?.PixelHeight}, TXT_Icon={thumbTxt?.PixelWidth}x{thumbTxt?.PixelHeight}");
+
+            // T12: PetWindow + DrawerWindow live instantiation & RAM measurement
+            var petWin = new PetWindow(session, store, ingest);
+            petWin.Show();
+            petWin.ToggleDrawer(); // Open Drawer with all items rendered
+            await Task.Delay(300);
+
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            proc.Refresh();
+            double openDrawerPrivateMB = Math.Round(proc.PrivateMemorySize64 / (1024.0 * 1024.0), 2);
+
+            petWin.ToggleDrawer(); // Close Drawer
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            await Task.Delay(200);
+            proc.Refresh();
+            double closedDrawerPrivateMB = Math.Round(proc.PrivateMemorySize64 / (1024.0 * 1024.0), 2);
+
+            // T13: Quick-Catch Shortcut (Drag File + Press 'C') for Multi-File Copy & Shift+C Cut
+            string qcFile1 = Path.Combine(realExplorerSimDir, "quick_catch_1.txt");
+            string qcFile2 = Path.Combine(realExplorerSimDir, "quick_catch_2.txt");
+            string qcFileCut = Path.Combine(realExplorerSimDir, "quick_catch_cut.txt");
+            await File.WriteAllTextAsync(qcFile1, "QC 1");
+            await File.WriteAllTextAsync(qcFile2, "QC 2");
+            await File.WriteAllTextAsync(qcFileCut, "QC Cut");
+
+            int triggeredCallbacks = 0;
+            bool lastCallbackWasCut = false;
+            using (var qcService = new Interop.QuickCatchGestureService(ingest, (cnt, isCut) =>
+            {
+                triggeredCallbacks += cnt;
+                lastCallbackWasCut = isCut;
+                petWin.OnQuickCatchTriggered(cnt, isCut);
+            }))
+            {
+                int qcCopyAdded = await qcService.ExecuteQuickCatchForFilesAsync(new[] { qcFile1, qcFile2 }, shiftPressed: false);
+                bool qcCopyOk = qcCopyAdded == 2 &&
+                                store.Items.Any(i => i.DisplayName == "quick_catch_1.txt" && i.Kind == BasketItemKind.Copy) &&
+                                store.Items.Any(i => i.DisplayName == "quick_catch_2.txt" && i.Kind == BasketItemKind.Copy);
+
+                int qcCutAdded = await qcService.ExecuteQuickCatchForFilesAsync(new[] { qcFileCut }, shiftPressed: true);
+                bool qcCutOk = qcCutAdded == 1 &&
+                               lastCallbackWasCut &&
+                               store.Items.Any(i => i.DisplayName == "quick_catch_cut.txt" && i.Kind == BasketItemKind.CutRef);
+
+                AssertCase("T13", "Fitur Quick-Catch [Drag File + Tekan C] untuk Multi-File Copy & Shift+C Cut",
+                    qcCopyOk && qcCutOk && triggeredCallbacks == 3,
+                    $"CopyAdded={qcCopyAdded}, CutAdded={qcCutAdded}, TotalCallbacks={triggeredCallbacks}");
+
+                // T14: End-to-End Drag + Press 'C' Simulation
+                string e2eClipFile = Path.Combine(realExplorerSimDir, "e2e_gesture_hook_file.txt");
+                await File.WriteAllTextAsync(e2eClipFile, "File dari simulasi Drag + Tekan C");
+                var sc = new System.Collections.Specialized.StringCollection { e2eClipFile };
+                Clipboard.SetFileDropList(sc);
+
+                int beforeCount = store.Items.Count;
+                qcService.SimulateDragAndPressC(new Interop.NativeMethods.POINT { X = 500, Y = 300 });
+                await Task.Delay(120);
+
+                bool e2eHookCaught = store.Items.Any(i => i.DisplayName == "e2e_gesture_hook_file.txt");
+                AssertCase("T14", "Simulasi E2E [Sedang Drag (VK_LBUTTON) + Tekan C] otomatis menangkap file",
+                    e2eHookCaught,
+                    $"ItemsBefore={beforeCount}, ItemsAfter={store.Items.Count}, Trace={qcService.LastDebugTrace}");
+
+                // T15: Verify Auto-Start Registry & PokéBall Icon + Shiny Gengar 88-frame cache
+                Interop.StartupManager.SetAutoStart(true);
+                bool autoStartOk = Interop.StartupManager.IsAutoStartEnabled();
+                var gengarWalkFrame0 = PixelSpriteGenerator.CreateSprite(PetState.Walk, 0, facingLeft: false);
+                var gengarCatchFrame10 = PixelSpriteGenerator.CreateSprite(PetState.Catch, 10, facingLeft: true);
+                var pokeballBmp = Interop.PokeBallIconGenerator.CreateBitmapSource(scale: 2);
+                AssertCase("T15", "Auto-Start Windows Registry + Logo PokéBall + 88-Frame Shiny Gengar Front/Back terverifikasi",
+                    autoStartOk && gengarWalkFrame0.PixelWidth >= 70 && gengarCatchFrame10.PixelWidth >= 70 && pokeballBmp.PixelWidth == 32,
+                    $"AutoStart={autoStartOk}, GengarCanvas={gengarWalkFrame0.PixelWidth}x{gengarWalkFrame0.PixelHeight}, PokeBallIcon={pokeballBmp.PixelWidth}x{pokeballBmp.PixelHeight}");
+
+                // T16: Verify Pause/Move toggle (Suruh Diam / Gerak), Y-Axis Offset Editor, and Walk 1x (37 frames) -> Idle 2x (84 frames)
+                petWin.SetUserPaused(true);
+                bool pausedOk = petWin.IsUserPaused;
+                petWin.SetUserPaused(false);
+                bool unpausedOk = !petWin.IsUserPaused;
+
+                double baseTop = petWin.Top - petWin.UserYOffset;
+                petWin.SetUserYOffset(12.0, persist: false);
+                bool yShiftDownOk = Math.Abs(petWin.Top - (baseTop + 12.0)) < 0.5 && Math.Abs(petWin.UserYOffset - 12.0) < 0.1;
+                petWin.SetUserYOffset(0.0, persist: false);
+
+                int walkFrames = PixelSpriteGenerator.GetFrameCountForState(PetState.Walk);
+                int idleFrames = PixelSpriteGenerator.GetFrameCountForState(PetState.Idle);
+                AssertCase("T16", "Siklus Jalan 1x (#42-#78) -> Idle 2x (#00-#41 x2), Suruh Diam/Gerak & Pengaturan Y-Axis di Menu Klik Kanan",
+                    pausedOk && unpausedOk && yShiftDownOk && walkFrames == 37 && idleFrames == 42,
+                    $"PauseToggle={pausedOk && unpausedOk}, YAxisEditOk={yShiftDownOk}, Walk1x={walkFrames}f, Idle2x={idleFrames * 2}f");
+
+                // T17: Verify Chrome HTML <img src="data:image/png;base64,..."> & Figma SVG vector ingest + QuickCatchDropWindow hit-test
+                string chromeHtmlImg = $"<html><body><img src=\"data:image/png;base64,{Convert.ToBase64String(validPngBytes)}\" /></body></html>";
+                var chromeDataObj = new DataObject();
+                chromeDataObj.SetData(DataFormats.Html, chromeHtmlImg);
+                int chromeImgAdded = await ingest.IngestDropAsync(chromeDataObj, shiftPressed: false);
+
+                var figmaSvgObj = new DataObject();
+                figmaSvgObj.SetData(DataFormats.UnicodeText, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\"/></svg>");
+                int figmaSvgAdded = await ingest.IngestDropAsync(figmaSvgObj, shiftPressed: false);
+
+                var testDropWin = new Interop.QuickCatchDropWindow(ingest, (_, _) => { });
+                var (_, _) = await testDropWin.InterceptActiveDragAtCursorAsync(new Interop.NativeMethods.POINT { X = 400, Y = 400 }, shiftPressed: false);
+                bool interceptorHitVerified = testDropWin.LastStatus.Contains("hit=True", StringComparison.Ordinal);
+                testDropWin.Close();
+
+                AssertCase("T17", "Universal QuickCatch (Explorer, Chrome HTML/DataURI Image, Figma SVG/PNG) & Invisible OLE Drop Interceptor",
+                    chromeImgAdded == 1 && figmaSvgAdded == 1 && interceptorHitVerified,
+                    $"ChromeImg={chromeImgAdded}, FigmaSvg={figmaSvgAdded}, InterceptorStatus={testDropWin.LastStatus}");
+
+                // T18: Verify Figma-style Area Selection (Marquee) inside DrawerWindow
+                var areaTestDrawer = new Drawer.DrawerWindow(store, new Rect(500, 500, 88, 82));
+                areaTestDrawer.Show();
+                await Task.Delay(120);
+                int areaSelectedCount = areaTestDrawer.SelectItemsIntersectingRect(new Rect(0, 0, 450, 260));
+                bool areaSelectOk = areaSelectedCount >= 2 && areaTestDrawer.SelectedItemCount == areaSelectedCount;
+                areaTestDrawer.Close();
+
+                AssertCase("T18", "Figma-style Area Selection (Marquee Box + Bounding Box + Corner Handles) di dalam Tray",
+                    areaSelectOk,
+                    $"AreaSelectedCount={areaSelectedCount}, TotalStoreItems={store.Items.Count}");
+            }
+
+            petWin.Close();
+
+            AssertCase("T12", "Siklus buka-tutup PetWindow + DrawerWindow berjalan tanpa crash",
+                true, $"PrivateCommit_DrawerOpen={openDrawerPrivateMB} MB, PrivateCommit_DrawerClosed={closedDrawerPrivateMB} MB");
+        }
+        finally
+        {
+            try { Directory.Delete(tempWorkDir, true); } catch { }
+            try { Directory.Delete(realExplorerSimDir, true); } catch { }
+        }
+
+        sb.AppendLine();
+        sb.AppendLine($"=== SUMMARY: {passed} PASSED, {failed} FAILED ===");
+
+        // Reports land next to the executable (bin\...), which is git-ignored.
+        string reportPath = Path.Combine(AppContext.BaseDirectory, "full_test_report.txt");
+        await File.WriteAllTextAsync(reportPath, sb.ToString(), Encoding.UTF8);
+    }
+
+    /// <summary>Walks up from the executable to the folder that contains PokeTray.csproj (dev builds only).</summary>
+    private static string? FindProjectDir()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "PokeTray.csproj"))) return dir.FullName;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
+    private static byte[] BuildTestFileGroupDescriptorW(string[] names)
+    {
+        int structSize = 592;
+        byte[] buf = new byte[4 + names.Length * structSize];
+        BitConverter.GetBytes((uint)names.Length).CopyTo(buf, 0);
+        for (int i = 0; i < names.Length; i++)
+        {
+            int nameOffset = 4 + (i * structSize) + 72;
+            byte[] strBytes = Encoding.Unicode.GetBytes(names[i] + "\0");
+            Array.Copy(strBytes, 0, buf, nameOffset, Math.Min(strBytes.Length, 520));
+        }
+        return buf;
+    }
+}

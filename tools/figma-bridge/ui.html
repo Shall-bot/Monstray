@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>PokéTray Figma Bridge</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    body {
+      font-family: "Consolas", "Courier New", monospace;
+      background: #18181b;
+      color: #f4f4f5;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      height: 100vh;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border: 2px solid #f4f4f5;
+      background: #27272a;
+      padding: 6px 8px;
+      box-shadow: 3px 3px 0 #000;
+    }
+    .header-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      color: #facc15;
+    }
+    .toolbar {
+      display: flex;
+      gap: 6px;
+    }
+    button {
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 7px;
+      background: #3f3f46;
+      color: #fff;
+      border: 2px solid #f4f4f5;
+      box-shadow: 2px 2px 0 #000;
+      cursor: pointer;
+    }
+    button:active {
+      transform: translate(1px, 1px);
+      box-shadow: 1px 1px 0 #000;
+    }
+    .hint {
+      font-size: 11px;
+      background: #27272a;
+      border: 1px solid #52525b;
+      padding: 6px;
+      line-height: 1.35;
+      color: #d4d4d8;
+    }
+    .list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 2px;
+    }
+    .card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: 2px solid #f4f4f5;
+      background: #27272a;
+      padding: 6px;
+      box-shadow: 3px 3px 0 #000;
+      cursor: grab;
+    }
+    .card:active {
+      cursor: grabbing;
+    }
+    .thumb {
+      width: 52px;
+      height: 52px;
+      border: 1px solid #71717a;
+      background: repeating-conic-gradient(#3f3f46 0% 25%, #27272a 0% 50%) 50% / 12px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .thumb img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .filename {
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #fff;
+    }
+    .badge-row {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 4px;
+      background: #facc15;
+      color: #000;
+      border: 1px solid #000;
+    }
+    .size-info {
+      font-size: 10px;
+      color: #a1a1aa;
+    }
+    .empty {
+      margin: auto;
+      text-align: center;
+      font-size: 11px;
+      color: #a1a1aa;
+      padding: 20px;
+      border: 2px dashed #52525b;
+    }
+    .bundle-btn {
+      width: 100%;
+      background: #22c55e;
+      color: #000;
+      padding: 7px;
+      text-align: center;
+      border: 2px solid #f4f4f5;
+      box-shadow: 3px 3px 0 #000;
+      font-weight: 700;
+      font-size: 11px;
+      cursor: grab;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="header-title">POKÉTRAY BRIDGE 1:1</span>
+    <div class="toolbar">
+      <button id="btnAuto" title="Auto 1:1 (Image Asli / SVG / PNG 1x)">AUTO</button>
+      <button id="btnPng" title="Paksa PNG 1x">PNG</button>
+      <button id="btnSvg" title="Paksa SVG">SVG</button>
+    </div>
+  </div>
+
+  <div class="hint">
+    Drag kartu di bawah langsung ke Pokémon di atas taskbar (atau klik <b>DRAG SEMUA</b> untuk memaketkan multi-layer sekaligus).
+  </div>
+
+  <div id="bundleContainer" style="display:none;">
+    <div id="bundleDrag" class="bundle-btn" draggable="true">
+      DRAG SEMUA (<span id="bundleCount">0</span> ITEM) KE POKÉMON
+    </div>
+  </div>
+
+  <div id="list" class="list">
+    <div class="empty">Pilih 1 atau lebih layer di Figma untuk siap di-drag 1:1.</div>
+  </div>
+
+  <script>
+    const listEl = document.getElementById("list");
+    const bundleContainer = document.getElementById("bundleContainer");
+    const bundleDrag = document.getElementById("bundleDrag");
+    const bundleCount = document.getElementById("bundleCount");
+
+    let activeBlobUrls = [];
+    let currentPreparedItems = [];
+
+    function clearBlobUrls() {
+      for (const u of activeBlobUrls) {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      }
+      activeBlobUrls = [];
+    }
+
+    function uint8ToBase64(bytes) {
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const sub = bytes.subarray(i, i + chunkSize);
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      return btoa(binary);
+    }
+
+    function formatBytes(len) {
+      if (len < 1024) return len + " B";
+      if (len < 1024 * 1024) return (len / 1024).toFixed(1) + " KB";
+      return (len / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    // Multi-item bundle payload format for PokéTray custom JSON drop or DownloadURL
+    function buildBundlePayload(items) {
+      const payload = {
+        type: "poketray-figma-bundle-v1",
+        items: items.map(it => ({
+          fileName: it.fileName,
+          mime: it.mime,
+          base64: uint8ToBase64(it.bytes)
+        }))
+      };
+      return JSON.stringify(payload);
+    }
+
+    bundleDrag.addEventListener("dragstart", (e) => {
+      if (!currentPreparedItems.length) return;
+      const jsonStr = buildBundlePayload(currentPreparedItems);
+      const blob = new Blob([jsonStr], { type: "application/json" });
+      const blobUrl = URL.createObjectURL(blob);
+      activeBlobUrls.push(blobUrl);
+
+      e.dataTransfer.effectAllowed = "copy";
+      // 1) Set DownloadURL so Chromium creates a virtual file drop (.poketray-bundle.json)
+      e.dataTransfer.setData("DownloadURL", `application/json:selection.poketray-bundle.json:${blobUrl}`);
+      // 2) Also set text/plain fallback with JSON bundle so even if DownloadURL is blocked, UnicodeText receives 100% 1:1 bytes!
+      e.dataTransfer.setData("text/plain", jsonStr);
+    });
+
+    window.onmessage = (event) => {
+      const msg = event.data.pluginMessage;
+      if (!msg) return;
+
+      if (msg.type === "selection-empty") {
+        clearBlobUrls();
+        currentPreparedItems = [];
+        bundleContainer.style.display = "none";
+        listEl.innerHTML = `<div class="empty">Pilih 1 atau lebih layer di Figma untuk siap di-drag 1:1.</div>`;
+        return;
+      }
+
+      if (msg.type === "selection-loading") {
+        listEl.innerHTML = `<div class="empty">Mengekspor ${msg.count} layer (1:1)...</div>`;
+        return;
+      }
+
+      if (msg.type === "selection-ready") {
+        clearBlobUrls();
+        currentPreparedItems = [];
+        listEl.innerHTML = "";
+
+        const validItems = msg.items.filter(i => !i.error && i.bytes);
+        if (validItems.length > 1) {
+          bundleContainer.style.display = "block";
+          bundleCount.textContent = String(validItems.length);
+        } else {
+          bundleContainer.style.display = "none";
+        }
+
+        for (const item of msg.items) {
+          const card = document.createElement("div");
+          card.className = "card";
+
+          if (item.error) {
+            card.innerHTML = `<div class="meta"><div class="filename">${item.name}</div><div class="size-info" style="color:#f87171;">Gagal: ${item.error}</div></div>`;
+            listEl.appendChild(card);
+            continue;
+          }
+
+          const bytes = new Uint8Array(item.bytes);
+          const previewBytes = item.previewBytes ? new Uint8Array(item.previewBytes) : bytes;
+
+          const fileBlob = new Blob([bytes], { type: item.mime });
+          const fileBlobUrl = URL.createObjectURL(fileBlob);
+          activeBlobUrls.push(fileBlobUrl);
+
+          const previewBlob = new Blob([previewBytes], { type: "image/png" });
+          const previewUrl = URL.createObjectURL(previewBlob);
+          activeBlobUrls.push(previewUrl);
+
+          const prepared = {
+            fileName: item.fileName,
+            mime: item.mime,
+            bytes,
+            fileBlobUrl
+          };
+          currentPreparedItems.push(prepared);
+
+          card.draggable = true;
+          card.innerHTML = `
+            <div class="thumb"><img src="${previewUrl}" alt="${item.fileName}" /></div>
+            <div class="meta">
+              <div class="filename" title="${item.fileName}">${item.fileName}</div>
+              <div class="badge-row">
+                <span class="badge">${item.modeLabel}</span>
+                <span class="size-info">${item.width}×${item.height} • ${formatBytes(bytes.byteLength)}</span>
+              </div>
+            </div>
+          `;
+
+          card.addEventListener("dragstart", (e) => {
+            e.dataTransfer.effectAllowed = "copy";
+            // Primary: Chromium DownloadURL (virtual file stream / CF_HDROP)
+            e.dataTransfer.setData("DownloadURL", `${item.mime}:${item.fileName}:${fileBlobUrl}`);
+            // Guaranteed Fallback: Single-item PokéTray 1:1 bundle over text/plain
+            const fallbackJson = buildBundlePayload([prepared]);
+            e.dataTransfer.setData("text/plain", fallbackJson);
+          });
+
+          listEl.appendChild(card);
+        }
+      }
+    };
+
+    document.getElementById("btnAuto").onclick = () => parent.postMessage({ pluginMessage: { type: "refresh" } }, "*");
+    document.getElementById("btnPng").onclick = () => parent.postMessage({ pluginMessage: { type: "override-format", format: "PNG" } }, "*");
+    document.getElementById("btnSvg").onclick = () => parent.postMessage({ pluginMessage: { type: "override-format", format: "SVG" } }, "*");
+  </script>
+</body>
+</html>

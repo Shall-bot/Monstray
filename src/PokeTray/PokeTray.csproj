@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMForPin>false</RetainVMForPin>
+    <AssemblyName>PokeTray</AssemblyName>
+    <RootNamespace>PokeTray</RootNamespace>
+    <ApplicationIcon>Assets\pokeball.ico</ApplicationIcon>
+    <AssemblyTitle>PokéTray</AssemblyTitle>
+    <Product>PokéTray</Product>
+    <Description>Desktop companion and temporary file basket</Description>
+    <Company>Sal</Company>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\gengar_front.gif" />
+    <EmbeddedResource Include="Assets\gengar_back.gif" />
+    <None Include="Assets\gengar_front.gif" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\gengar_back.gif" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\pokeball.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
