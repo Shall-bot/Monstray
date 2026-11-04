@@ -173,6 +173,7 @@ internal static class NativeMethods
     public const int WM_MOUSEMOVE = 0x0200;
 
     public const int VK_C = 0x43;
+    public const int VK_V = 0x56;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_LBUTTON = 0x01;
     public const int VK_SHIFT = 0x10;

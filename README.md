@@ -16,7 +16,7 @@ Built with C# / WPF on .NET 10, with no Electron and no WinForms. It uses about 
   - Hover ✕ to remove a file, with Undo after clearing.
 - **Drop anywhere:**
   - Drop files on the pet or on the tray: Explorer files, Figma/7-Zip/Outlook virtual files, images, URLs and text.
-  - **Quick-Catch:** while dragging, press `C` to catch the files, or `Shift+C` to catch them as a Cut.
+  - **Quick-Catch:** while dragging, press `C` to catch the files, or `V` to catch them as a Cut.
 - **Drag out:** drag one file, a selection, or everything into any app. Cut items move the original file.
 - **Survives restarts:** tray contents are kept across quit, update, reboot and crashes.
 

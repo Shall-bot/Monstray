@@ -14,7 +14,7 @@ namespace PokeTray.Interop;
 /// <summary>
 /// Implements Sal's Universal Drag + Press 'C' Quick-Catch shortcut across File Explorer, Google Chrome, Figma, and Desktop:
 /// 1. User drags file(s), image(s), link(s), or layer(s) (Left Mouse Button is held down).
-/// 2. User presses 'C' (or 'Shift + C' for Cut).
+/// 2. User presses 'C' to catch a copy, or 'V' to catch it as a Cut (moved when dragged out).
 /// 3. The 'C' keystroke is swallowed ONLY while Left Mouse Button is held down so:
 ///    - File Explorer does NOT type-ahead jump to a file starting with 'C'.
 ///    - Figma does NOT switch to the Comment tool ('C').
@@ -38,7 +38,7 @@ public sealed class QuickCatchGestureService : IDisposable
     private readonly QuickCatchDropWindow _dropWindow;
 
     private IntPtr _kbdHookId = IntPtr.Zero;
-    private bool _isCHeld;
+    private bool _isCHeld; // C or V is held (one trigger per key press)
     private bool _isInternalKeyInjection;
     private bool _disposed;
 
@@ -77,7 +77,7 @@ public sealed class QuickCatchGestureService : IDisposable
         try
         {
             NativeMethods.SetCursorPos(cursorPt.X, cursorPt.Y);
-            TriggerDragPressCInternal(cursorPt, forceSimulateLButtonDown: true);
+            TriggerDragPressCInternal(cursorPt, forceSimulateLButtonDown: true, isCut: false);
             Marshal.StructureToPtr(kbdUp, pKbd, false);
             KeyboardHookCallback(0, new IntPtr(NativeMethods.WM_KEYUP), pKbd);
         }
@@ -94,7 +94,8 @@ public sealed class QuickCatchGestureService : IDisposable
             int msg = wParam.ToInt32();
             int vkCode = Marshal.ReadInt32(lParam);
 
-            if (vkCode == NativeMethods.VK_C)
+            // Drag + C = catch a copy, Drag + V = catch as Cut
+            if (vkCode == NativeMethods.VK_C || vkCode == NativeMethods.VK_V)
             {
                 if (msg == NativeMethods.WM_KEYDOWN)
                 {
@@ -108,11 +109,11 @@ public sealed class QuickCatchGestureService : IDisposable
                             if (!NativeMethods.GetPhysicalCursorPos(out var pt))
                                 NativeMethods.GetCursorPos(out pt);
 
-                            TriggerDragPressCInternal(pt, forceSimulateLButtonDown: false);
+                            TriggerDragPressCInternal(pt, forceSimulateLButtonDown: false, isCut: vkCode == NativeMethods.VK_V);
                         }
 
-                        // Swallow 'C' while LButton is held down so Explorer never jumps selection to 'C' files
-                        // and Figma never switches to the Comment ('C') tool during a drag!
+                        // Swallow the key while LButton is held so Explorer never jumps the selection to 'C'/'V'
+                        // files and Figma never switches to the Comment ('C') tool during a drag.
                         return new IntPtr(1);
                     }
                 }
@@ -126,9 +127,10 @@ public sealed class QuickCatchGestureService : IDisposable
         return NativeMethods.CallNextHookEx(_kbdHookId, nCode, wParam, lParam);
     }
 
-    private void TriggerDragPressCInternal(NativeMethods.POINT cursorPt, bool forceSimulateLButtonDown)
+    private void TriggerDragPressCInternal(NativeMethods.POINT cursorPt, bool forceSimulateLButtonDown, bool isCut)
     {
-        bool shiftPressed = IsShiftDown();
+        // "shiftPressed" is the ingest pipeline's Cut flag; Quick-Catch now sets it from the key (V), not Shift.
+        bool shiftPressed = isCut;
         IntPtr targetHwnd = NativeMethods.GetForegroundWindow();
         LastDebugTrace = $"DragPressC_Triggered(X={cursorPt.X}, Y={cursorPt.Y}, shift={shiftPressed})";
 
@@ -369,11 +371,6 @@ public sealed class QuickCatchGestureService : IDisposable
         bool lwinDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LWIN) & 0x8000) != 0;
         bool rwinDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RWIN) & 0x8000) != 0;
         return !ctrlDown && !altDown && !lwinDown && !rwinDown;
-    }
-
-    private static bool IsShiftDown()
-    {
-        return (NativeMethods.GetAsyncKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0;
     }
 
     public async Task<int> ExecuteQuickCatchForFilesAsync(IReadOnlyList<string> selectedFiles, bool shiftPressed)

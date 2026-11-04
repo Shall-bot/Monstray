@@ -1669,7 +1669,18 @@ public sealed class DrawerWindow : Window
             Margin = new Thickness(1, 0, 1, -3),
             Child = new TextBlock { Text = "C", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
         }));
-        sub.Inlines.Add(new Run(" untuk tangkap cepat."));
+        sub.Inlines.Add(new Run(" untuk tangkap cepat ("));
+        sub.Inlines.Add(new InlineUIContainer(new Border
+        {
+            Background = B(0x24FF_FFFF),
+            BorderBrush = B(0x2EFF_FFFF),
+            BorderThickness = new Thickness(1, 1, 1, 2),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(5, 0, 5, 0),
+            Margin = new Thickness(1, 0, 1, -3),
+            Child = new TextBlock { Text = "V", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
+        }));
+        sub.Inlines.Add(new Run(" = cut)."));
 
         panel.Children.Add(new StackPanel
         {
