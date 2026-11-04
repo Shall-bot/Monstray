@@ -544,6 +544,41 @@ public partial class App : Application
                         $"ProtectedKept={protectedKept}, StaleSelected={staleSelected}, ManifestProtects={manifestProtects}, LegacyCopyBecameRef={becameRef}");
                 }
 
+                // T21: Pin & sort - pinned items come first, survive "Clear tray", and persist across restarts
+                {
+                    string fa = Path.Combine(realExplorerSimDir, "sort_b_big.txt");
+                    string fb = Path.Combine(realExplorerSimDir, "sort_a_small.txt");
+                    string fc = Path.Combine(realExplorerSimDir, "sort_c_mid.txt");
+                    await File.WriteAllTextAsync(fa, new string('x', 300));
+                    await File.WriteAllTextAsync(fb, "x");
+                    await File.WriteAllTextAsync(fc, new string('x', 50));
+                    var pinStore = new BasketStore();
+                    pinStore.AddRef(fa); pinStore.AddRef(fb); pinStore.AddRef(fc); // store order (Recent): c, b, a
+                    var itemC = pinStore.Items.First(i => i.DisplayName == "sort_c_mid.txt");
+                    pinStore.SetPinned(pinStore.Items.First(i => i.DisplayName == "sort_b_big.txt"), true);
+
+                    string Names(Drawer.DrawerWindow.SortMode m) =>
+                        string.Join(",", Drawer.DrawerWindow.OrderForDisplay(pinStore.Items, m).Select(i => i.DisplayName[5]));
+                    bool recentOk = Names(Drawer.DrawerWindow.SortMode.Recent) == "b,c,a";
+                    bool nameOk = Names(Drawer.DrawerWindow.SortMode.Name) == "b,a,c";
+                    bool sizeOk = Names(Drawer.DrawerWindow.SortMode.Size) == "b,c,a";
+
+                    var clearable = pinStore.GetClearableItems();
+                    bool clearKeepsPinned = clearable.Count == 2 && clearable.All(i => !i.IsPinned);
+
+                    string pinManifest = Path.Combine(tempWorkDir, "tray_pin_test.json");
+                    new TrayPersistence(session, pinStore, pinManifest).Save();
+                    var pinRestored = new BasketStore();
+                    new TrayPersistence(session, pinRestored, pinManifest).Restore();
+                    bool pinPersisted = pinRestored.Items.Count == 3 &&
+                        pinRestored.Items.Single(i => i.IsPinned).DisplayName == "sort_b_big.txt" &&
+                        pinRestored.Items.First(i => i.DisplayName == "sort_c_mid.txt").AddedAt == itemC.AddedAt;
+
+                    AssertCase("T21", "Pin & sort: pinned first, kept by Clear tray, saved across restart",
+                        recentOk && nameOk && sizeOk && clearKeepsPinned && pinPersisted,
+                        $"Recent={Names(Drawer.DrawerWindow.SortMode.Recent)}, Name={Names(Drawer.DrawerWindow.SortMode.Name)}, Size={Names(Drawer.DrawerWindow.SortMode.Size)}, ClearKeepsPinned={clearKeepsPinned}, PinPersisted={pinPersisted}");
+                }
+
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",
                     restoredCount == 3 && movedIntoCurrent && cutRestored && refInPlace && orderKept && orphanGone,
                     $"Restored={restoredCount}, MovedIntoCurrent={movedIntoCurrent}, CutRestored={cutRestored}, RefInPlace={refInPlace}, OrderKept={orderKept}, OrphanGone={orphanGone}");

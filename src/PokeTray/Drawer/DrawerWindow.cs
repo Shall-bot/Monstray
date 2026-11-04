@@ -87,6 +87,7 @@ public sealed class DrawerWindow : Window
     }
     private const string GlyphCut = "";
     private const string GlyphDrop = "";
+    private const string GlyphSort = "";
 
     private static readonly HashSet<string> FillThumbExts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -135,6 +136,10 @@ public sealed class DrawerWindow : Window
     private readonly Button _clearBtn;
 
     private bool _isListView;
+
+    public enum SortMode { Recent, Name, Size, Type }
+    private static SortMode _sortMode = LoadSortMode();
+    private Button _sortBtn = null!;
     private Point? _dragStartPoint;
     private bool _isDraggingOut;
     private bool _hasBuiltOnce;
@@ -158,6 +163,7 @@ public sealed class DrawerWindow : Window
         public Border Card = null!;
         public Border? Ring;
         public Button Delete = null!;
+        public Button Pin = null!;
         public TranslateTransform Lift = null!;
         public ScaleTransform Scale = null!;
         public TranslateTransform Shift = null!;
@@ -334,6 +340,12 @@ public sealed class DrawerWindow : Window
             Margin = new Thickness(0, 0, 3, 0),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { _gridBtn, _listBtn } }
         });
+
+        // Sort (pinned items always stay first)
+        _sortBtn = CreateIconButton(GlyphSort, "Sort");
+        _sortBtn.Click += (_, _) => ShowSortMenu();
+        tools.Children.Add(_sortBtn);
+        UpdateSortTooltip();
 
         // Pause / resume pet
         bool isPaused = _getIsPaused();
@@ -938,7 +950,7 @@ public sealed class DrawerWindow : Window
             ScrollViewer.SetHorizontalScrollBarVisibility(_listBox, ScrollBarVisibility.Auto);
             ScrollViewer.SetVerticalScrollBarVisibility(_listBox, ScrollBarVisibility.Disabled);
             // Top/left room so the ✕ (which sits half outside the card corner) never gets clipped
-            _listBox.Padding = new Thickness(8, 12, 6, 0);
+            _listBox.Padding = new Thickness(6, 12, 2, 0); // cards get CardGap/2 on each side, so the pin and ✕ that stick out of the card are never clipped
         }
     }
 
@@ -956,13 +968,13 @@ public sealed class DrawerWindow : Window
         _dragAllBtn.IsEnabled = count > 0;
 
         var newKnown = new HashSet<Guid>();
-        foreach (var item in _store.Items)
+        foreach (var item in OrderForDisplay(_store.Items, _sortMode))
         {
             newKnown.Add(item.Id);
             var container = new ListBoxItem
             {
                 Tag = item,
-                Margin = _isListView ? new Thickness(0, 0, 0, 2) : new Thickness(0, 0, CardGap, 0),
+                Margin = _isListView ? new Thickness(0, 0, 0, 2) : new Thickness(CardGap / 2, 0, CardGap / 2, 0),
                 Style = (Style)_styles["PtListItem"]
             };
             var iv = _isListView ? CreateRow(item, container) : CreateCard(item, container);
@@ -1139,6 +1151,12 @@ public sealed class DrawerWindow : Window
         delete.Margin = new Thickness(0, -6, -6, 0);
         root.Children.Add(delete);
 
+        var pin = CreatePinButton(item);
+        pin.HorizontalAlignment = HorizontalAlignment.Left;
+        pin.VerticalAlignment = VerticalAlignment.Top;
+        pin.Margin = new Thickness(-6, -6, 0, 0);
+        root.Children.Add(pin);
+
         var iv = new ItemVisual
         {
             Item = item,
@@ -1147,6 +1165,7 @@ public sealed class DrawerWindow : Window
             Card = card,
             Ring = ring,
             Delete = delete,
+            Pin = pin,
             Lift = lift,
             Scale = scale,
             Shift = shift,
@@ -1192,6 +1211,7 @@ public sealed class DrawerWindow : Window
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
 
         var icon = new Border
@@ -1240,8 +1260,14 @@ public sealed class DrawerWindow : Window
         var delete = CreateDeleteButton(item);
         delete.HorizontalAlignment = HorizontalAlignment.Right;
         delete.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(delete, 4);
+        Grid.SetColumn(delete, 5);
         g.Children.Add(delete);
+
+        var rowPin = CreatePinButton(item);
+        rowPin.HorizontalAlignment = HorizontalAlignment.Right;
+        rowPin.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(rowPin, 4);
+        g.Children.Add(rowPin);
         root.Children.Add(g);
         if (item.IsMissing) g.Opacity = 0.5;
 
@@ -1252,6 +1278,7 @@ public sealed class DrawerWindow : Window
             Root = root,
             Card = bg,
             Delete = delete,
+            Pin = rowPin,
             Lift = new TranslateTransform(),
             Scale = scale,
             Shift = shift,
@@ -1264,6 +1291,127 @@ public sealed class DrawerWindow : Window
             RemoveWithAnimation(new[] { iv });
         };
         return iv;
+    }
+
+    private static readonly Geometry PinShape = CreatePinShape();
+
+    private static Geometry CreatePinShape()
+    {
+        // Simple push-pin: head, collar and needle, symmetric around x = 5
+        var g = Geometry.Parse("M3,0 L7,0 L6.3,3.6 L8.4,5.6 L5.6,5.6 L5,10 L4.4,5.6 L1.6,5.6 L3.7,3.6 Z");
+        g.Freeze();
+        return g;
+    }
+
+    private Button CreatePinButton(BasketItem item)
+    {
+        var btn = new Button
+        {
+            Style = (Style)_styles["PtCornerButton"],
+            Content = new System.Windows.Shapes.Path
+            {
+                Data = PinShape,
+                Fill = Brushes.White,
+                Width = 9,
+                Height = 11,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            },
+            // Pinned: always visible, accent blue. Unpinned: appears on hover like the ✕.
+            Opacity = item.IsPinned ? 1 : 0,
+            IsHitTestVisible = item.IsPinned
+        };
+        if (item.IsPinned) btn.Background = Accent;
+        Tip(btn, item.IsPinned ? "Unpin" : "Pin (kept when clearing the tray)");
+        AutomationPropertiesHelper.SetName(btn, item.IsPinned ? $"Unpin {item.DisplayName}" : $"Pin {item.DisplayName}");
+        btn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            _store.SetPinned(item, !item.IsPinned);
+        };
+        return btn;
+    }
+
+    /// <summary>Display order: pinned items first, then the chosen sort. The store order is "Recent".</summary>
+    internal static List<BasketItem> OrderForDisplay(IEnumerable<BasketItem> items, SortMode mode)
+    {
+        var list = items.ToList();
+        var recentRank = list.Select((item, index) => (item, index)).ToDictionary(x => x.item, x => x.index);
+        IOrderedEnumerable<BasketItem> ordered = list.OrderByDescending(i => i.IsPinned);
+        ordered = mode switch
+        {
+            SortMode.Name => ordered.ThenBy(i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase),
+            SortMode.Size => ordered.ThenByDescending(i => i.FileSizeBytes),
+            SortMode.Type => ordered.ThenBy(i => Path.GetExtension(i.DisplayName), StringComparer.OrdinalIgnoreCase)
+                                    .ThenBy(i => i.DisplayName, StringComparer.CurrentCultureIgnoreCase),
+            _ => ordered.ThenBy(i => recentRank[i])
+        };
+        return ordered.ToList();
+    }
+
+    private static readonly (SortMode Mode, string Label)[] SortOptions =
+    {
+        (SortMode.Recent, "Recently added"),
+        (SortMode.Name, "Name"),
+        (SortMode.Size, "Size"),
+        (SortMode.Type, "Type")
+    };
+
+    private void ShowSortMenu()
+    {
+        var menu = Ui.MenuTheme.CreateMenu();
+        foreach (var (mode, label) in SortOptions)
+        {
+            var item = Ui.MenuTheme.Item(mode == _sortMode ? "\uE73E" : "", label, null, () =>
+            {
+                _sortMode = mode;
+                SaveSortMode(mode);
+                UpdateSortTooltip();
+                RebuildItems();
+            });
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = _sortBtn;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void UpdateSortTooltip()
+    {
+        string label = SortOptions.First(o => o.Mode == _sortMode).Label;
+        Tip(_sortBtn, $"Sort: {label}");
+        AutomationPropertiesHelper.SetName(_sortBtn, $"Sort: {label}");
+    }
+
+    private static string DrawerSettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "drawer_settings.json");
+
+    private static SortMode LoadSortMode()
+    {
+        try
+        {
+            if (File.Exists(DrawerSettingsPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(DrawerSettingsPath));
+                if (doc.RootElement.TryGetProperty("sort", out var v) && Enum.TryParse(v.GetString(), out SortMode m))
+                {
+                    return m;
+                }
+            }
+        }
+        catch { }
+        return SortMode.Recent;
+    }
+
+    private static void SaveSortMode(SortMode mode)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(DrawerSettingsPath)!);
+            File.WriteAllText(DrawerSettingsPath, System.Text.Json.JsonSerializer.Serialize(new { sort = mode.ToString() }));
+        }
+        catch { }
     }
 
     private Button CreateDeleteButton(BasketItem item)
@@ -1372,6 +1520,8 @@ public sealed class DrawerWindow : Window
             ApplyVisualState(iv);
             iv.Delete.IsHitTestVisible = true;
             iv.Delete.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+            iv.Pin.IsHitTestVisible = true;
+            iv.Pin.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
             if (!iv.IsRow)
             {
                 iv.Lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-3, TimeSpan.FromMilliseconds(160))
@@ -1386,6 +1536,8 @@ public sealed class DrawerWindow : Window
             ApplyVisualState(iv);
             iv.Delete.IsHitTestVisible = false;
             iv.Delete.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)));
+            iv.Pin.IsHitTestVisible = iv.Item.IsPinned;
+            iv.Pin.BeginAnimation(OpacityProperty, new DoubleAnimation(iv.Item.IsPinned ? 1 : 0, TimeSpan.FromMilliseconds(120)));
             if (!iv.IsRow)
             {
                 iv.Lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
@@ -1497,8 +1649,13 @@ public sealed class DrawerWindow : Window
     private void ClearWithUndo()
     {
         var selected = GetSelectedBasketItems();
-        var targets = selected.Count > 0 ? selected : _store.Items.ToList();
-        if (targets.Count == 0) return;
+        // With nothing selected, "Clear tray" keeps pinned items.
+        var targets = selected.Count > 0 ? selected : _store.GetClearableItems();
+        if (targets.Count == 0)
+        {
+            if (_store.Items.Count > 0) ShowToast("Pinned items are kept", canUndo: false);
+            return;
+        }
 
         var removed = targets.Select(t => (t, _store.Items.IndexOf(t))).ToList();
         var visuals = _visuals.Values.Where(v => targets.Contains(v.Item)).OrderBy(v => _store.Items.IndexOf(v.Item)).ToList();
@@ -1578,9 +1735,13 @@ public sealed class DrawerWindow : Window
         return (toast, text, progress, shift);
     }
 
-    private void ShowToast(string message)
+    private void ShowToast(string message, bool canUndo = true)
     {
         _toastText.Text = message;
+        if (FindVisualChild<Button>(_toast) is Button undoBtn)
+        {
+            undoBtn.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
+        }
         _toast.Visibility = Visibility.Visible;
         _toast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
         _toastShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(320))
@@ -1872,6 +2033,16 @@ public sealed class DrawerWindow : Window
             if (selected.Count > 0)
             {
                 RemoveWithAnimation(selected);
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            var selected = GetSelectedBasketItems();
+            if (selected.Count > 0)
+            {
+                bool pinAll = selected.Any(i => !i.IsPinned);
+                _store.SetPinned(selected, pinAll);
                 e.Handled = true;
             }
         }

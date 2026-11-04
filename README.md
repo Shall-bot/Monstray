@@ -14,6 +14,7 @@ Built with C# / WPF on .NET 10, with no Electron and no WinForms. It uses about 
   - Thumbnails, colour-coded type badges, and a vertical list view.
   - Marquee selection.
   - Hover ✕ to remove a file, with Undo after clearing.
+  - Pin items to keep them at the front and out of "Clear tray"; sort by recent, name, size or type.
 - **Drop anywhere:**
   - Drop files on the pet or on the tray: Explorer files, Figma/7-Zip/Outlook virtual files, images, URLs and text.
   - **Quick-Catch:** while dragging, press `C` to catch the files, or `V` to catch them as a Cut.

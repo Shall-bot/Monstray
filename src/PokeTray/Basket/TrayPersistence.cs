@@ -18,7 +18,8 @@ namespace PokeTray.Basket;
 /// </summary>
 public sealed class TrayPersistence
 {
-    private sealed record Entry(string Kind, string FilePath, string SourceTag, string? OriginalSourcePath);
+    private sealed record Entry(string Kind, string FilePath, string SourceTag, string? OriginalSourcePath,
+        bool Pinned = false, DateTime? AddedAt = null);
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
@@ -63,7 +64,7 @@ public sealed class TrayPersistence
                     // Referenced original: restore in place; drop it if the file is gone.
                     if (File.Exists(e.FilePath))
                     {
-                        restored.Add(new BasketItem(BasketItemKind.Ref, e.FilePath, e.SourceTag, e.OriginalSourcePath));
+                        restored.Add(Hydrate(new BasketItem(BasketItemKind.Ref, e.FilePath, e.SourceTag, e.OriginalSourcePath), e));
                     }
                     continue;
                 }
@@ -72,7 +73,7 @@ public sealed class TrayPersistence
                 {
                     if (File.Exists(e.FilePath))
                     {
-                        restored.Add(new BasketItem(BasketItemKind.CutRef, e.FilePath, e.SourceTag, e.OriginalSourcePath));
+                        restored.Add(Hydrate(new BasketItem(BasketItemKind.CutRef, e.FilePath, e.SourceTag, e.OriginalSourcePath), e));
                     }
                     continue;
                 }
@@ -83,7 +84,7 @@ public sealed class TrayPersistence
                     !string.Equals(e.OriginalSourcePath, e.FilePath, StringComparison.OrdinalIgnoreCase) &&
                     IsRealDiskFile(e.OriginalSourcePath))
                 {
-                    restored.Add(new BasketItem(BasketItemKind.Ref, Path.GetFullPath(e.OriginalSourcePath), "FILE", e.OriginalSourcePath));
+                    restored.Add(Hydrate(new BasketItem(BasketItemKind.Ref, Path.GetFullPath(e.OriginalSourcePath), "FILE", e.OriginalSourcePath), e));
                     continue;
                 }
 
@@ -101,7 +102,7 @@ public sealed class TrayPersistence
                     path = target;
                 }
 
-                restored.Add(new BasketItem(BasketItemKind.Copy, path, e.SourceTag, e.OriginalSourcePath));
+                restored.Add(Hydrate(new BasketItem(BasketItemKind.Copy, path, e.SourceTag, e.OriginalSourcePath), e));
             }
             catch
             {
@@ -111,6 +112,14 @@ public sealed class TrayPersistence
 
         _store.LoadItems(restored);
         return restored.Count;
+    }
+
+    /// <summary>Carries the per-item state (pin, time added) from the manifest onto a restored item.</summary>
+    private static BasketItem Hydrate(BasketItem item, Entry e)
+    {
+        item.IsPinned = e.Pinned;
+        if (e.AddedAt is DateTime added) item.AddedAt = added;
+        return item;
     }
 
     /// <summary>
@@ -173,7 +182,7 @@ public sealed class TrayPersistence
         try
         {
             var entries = _store.Items
-                .Select(i => new Entry(i.Kind.ToString(), i.FilePath, i.SourceTag, i.OriginalSourcePath))
+                .Select(i => new Entry(i.Kind.ToString(), i.FilePath, i.SourceTag, i.OriginalSourcePath, i.IsPinned, i.AddedAt))
                 .ToList();
             Directory.CreateDirectory(Path.GetDirectoryName(ManifestPath)!);
             string tmp = ManifestPath + ".tmp";

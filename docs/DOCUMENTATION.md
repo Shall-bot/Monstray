@@ -4,7 +4,7 @@
 **Target Framework:** `.NET 10 LTS (net10.0-windows)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
-**Status:** 19/19 automated verification tests passing
+**Status:** 21/21 automated verification tests passing
 
 ---
 
@@ -71,7 +71,9 @@ tray header shows the count.
 | Clear the selection | "Batal" in the header chip, or `Esc` |
 | Remove one item | Hover the card, then click the round **✕** |
 | Remove the selection | `Delete` / `Backspace`, or the trash button |
-| Clear the tray | Trash button with nothing selected |
+| Clear the tray | Trash button with nothing selected (pinned items are kept) |
+| Pin / unpin | Hover a card and click the round pin at its top-left corner, or press `P` on the selection |
+| Sort | The ⇅ button: Recently added, Name, Size or Type. Pinned items always stay first; the choice is remembered |
 | Undo a clear | "Urungkan" in the toast (5 s), or `Ctrl+Z` |
 | Drag out | Drag a card, or hold and drag the **↗** button to take everything (or the selection) |
 | Grid / List | Segmented control at the left of the toolbar |
@@ -79,6 +81,7 @@ tray header shows the count.
 | Details | Hover a card to see a tooltip with size, mode and path |
 
 Cut items have a dashed orange outline, a scissors mark, and an orange "Cut · size" label.
+Pinned items show a blue pin at the card's top-left corner at all times.
 
 ### 3.4. Gengar's menu (right-click)
 * **Buka tray / Tutup tray**, with the item count.
@@ -198,7 +201,7 @@ PokéTray\                              # Git repository root
 
 ---
 
-## 6. Verification Test Matrix (19/19 PASS)
+## 6. Verification Test Matrix (21/21 PASS)
 
 Run with `dotnet run --project src\PokeTray -- --full-test`. The report is written next to the executable
 (`full_test_report.txt`).
@@ -223,6 +226,8 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T16** | Pet animation & position | Walk 1× → Idle 2×, pause toggle, Y offset |
 | **T17** | Universal Quick-Catch formats | Explorer, Chrome data-URI image, Figma SVG; OLE interceptor |
 | **T18** | Marquee selection | Marquee hit-testing selects the intersecting cards |
+| **T20** | Protected sessions | Cleanup never deletes folders referenced by `tray.json`; legacy copies of real files become references |
+| **T21** | Pin & sort | Pinned first for every sort mode, "Clear tray" keeps pinned items, pin + time added survive a restart |
 | **T19** | Tray persistence | Manifest round-trip, file migration from the old session, Cut restore, order kept, orphan cleanup |
 
 > Running the suite while the published app is open is safe for your tray files. T14 may flake in that

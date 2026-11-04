@@ -22,7 +22,10 @@ public sealed class BasketItem
     public string DisplayName { get; }
     public string SourceTag { get; }
     public long FileSizeBytes { get; }
-    public DateTime AddedAt { get; } = DateTime.Now;
+    public DateTime AddedAt { get; internal set; } = DateTime.Now;
+
+    /// <summary>Pinned items stay at the front and survive "Clear tray".</summary>
+    public bool IsPinned { get; internal set; }
 
     public bool IsCut => Kind == BasketItemKind.CutRef;
     public bool IsReference => Kind is BasketItemKind.Ref or BasketItemKind.CutRef;

@@ -116,6 +116,28 @@ public sealed class BasketStore
         if (any) Changed?.Invoke();
     }
 
+    public void SetPinned(BasketItem item, bool pinned)
+    {
+        if (!Items.Contains(item) || item.IsPinned == pinned) return;
+        item.IsPinned = pinned;
+        Changed?.Invoke();
+    }
+
+    public void SetPinned(IEnumerable<BasketItem> items, bool pinned)
+    {
+        bool any = false;
+        foreach (var item in items)
+        {
+            if (!Items.Contains(item) || item.IsPinned == pinned) continue;
+            item.IsPinned = pinned;
+            any = true;
+        }
+        if (any) Changed?.Invoke();
+    }
+
+    /// <summary>What "Clear tray" removes when nothing is selected: everything that is not pinned.</summary>
+    public List<BasketItem> GetClearableItems() => Items.Where(i => !i.IsPinned).ToList();
+
     /// <summary>Appends items restored from the persisted manifest, keeping their saved order.</summary>
     public void LoadItems(IEnumerable<BasketItem> items)
     {

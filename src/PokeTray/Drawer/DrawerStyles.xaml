@@ -203,6 +203,35 @@
         </Setter>
     </Style>
 
+    <!-- Round corner button on cards (pin): dark glass, lighter on hover. A local Background (accent when
+         pinned) wins over the hover trigger, so a pinned pin stays blue. -->
+    <Style x:Key="PtCornerButton" TargetType="Button">
+        <Setter Property="Width" Value="22" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Background" Value="#F52C2C30" />
+        <Setter Property="BorderBrush" Value="#33FFFFFF" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" CornerRadius="11" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="6" ShadowDepth="1.5" Opacity="0.45" Color="Black" />
+                        </Border.Effect>
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="#FF4A4A52" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- Small pill text button ("Batal" in the selection chip) -->
     <Style x:Key="PtTextButton" TargetType="Button">
         <Setter Property="Foreground" Value="#C7DCFF" />
