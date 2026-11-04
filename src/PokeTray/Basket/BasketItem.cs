@@ -17,11 +17,11 @@ public sealed class BasketItem
 {
     public Guid Id { get; } = Guid.NewGuid();
     public BasketItemKind Kind { get; }
-    public string FilePath { get; }
-    public string? OriginalSourcePath { get; }
-    public string DisplayName { get; }
+    public string FilePath { get; private set; }
+    public string? OriginalSourcePath { get; private set; }
+    public string DisplayName { get; private set; }
     public string SourceTag { get; }
-    public long FileSizeBytes { get; }
+    public long FileSizeBytes { get; private set; }
     public DateTime AddedAt { get; internal set; } = DateTime.Now;
 
     /// <summary>Pinned items stay at the front and survive "Clear tray".</summary>
@@ -54,17 +54,30 @@ public sealed class BasketItem
         OriginalSourcePath = originalSourcePath ?? filePath;
         DisplayName = Path.GetFileName(filePath);
         SourceTag = sourceTag;
+        RefreshSize();
+    }
 
+    /// <summary>The referenced original was renamed in place: follow it.</summary>
+    internal void Relocate(string newPath)
+    {
+        if (OriginalSourcePath == null || string.Equals(OriginalSourcePath, FilePath, StringComparison.OrdinalIgnoreCase))
+        {
+            OriginalSourcePath = newPath;
+        }
+        FilePath = newPath;
+        DisplayName = Path.GetFileName(newPath);
+        RefreshSize();
+    }
+
+    internal void RefreshSize()
+    {
         try
         {
-            if (File.Exists(filePath))
-            {
-                FileSizeBytes = new FileInfo(filePath).Length;
-            }
+            FileSizeBytes = File.Exists(FilePath) ? new FileInfo(FilePath).Length : FileSizeBytes;
         }
         catch
         {
-            FileSizeBytes = 0;
+            // keep the last known size
         }
     }
 }

@@ -18,6 +18,7 @@ public partial class App : Application
     private BasketStore? _basketStore;
     private TrayPersistence? _persistence; // null for test / tool runs
     private Interop.SingleInstance? _singleInstance; // null for test / tool runs
+    private OriginalFileWatcher? _originalWatcher; // null for test / tool runs
     private IngestService? _ingestService;
     private PetWindow? _petWindow;
 
@@ -126,6 +127,9 @@ public partial class App : Application
         // Enable auto-run at Windows startup by default per user request
         Interop.StartupManager.SetAutoStart(true);
 
+        // React immediately when a referenced original is renamed, moved or deleted.
+        _originalWatcher = new OriginalFileWatcher(_basketStore, Dispatcher);
+
         _petWindow = new PetWindow(_sessionManager, _basketStore, _ingestService);
         MainWindow = _petWindow;
         _petWindow.Show();
@@ -147,6 +151,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         CleanupOnExit();
+        _originalWatcher?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);
     }
@@ -628,6 +633,44 @@ public partial class App : Application
                     AssertCase("T23", "Single instance: second launch is detected and opens the first one's tray",
                         first.IsFirst && !secondIsFirst && woke,
                         $"FirstIsFirst={first.IsFirst}, SecondIsFirst={secondIsFirst}, FirstWasActivated={woke}");
+                }
+
+                // T24: live watch of originals - rename is followed, delete marks missing, restore clears it
+                {
+                    string watchDir = Path.Combine(realExplorerSimDir, "watch");
+                    Directory.CreateDirectory(watchDir);
+                    string watched = Path.Combine(watchDir, "watched.txt");
+                    await File.WriteAllTextAsync(watched, "v1");
+                    var watchStore = new BasketStore();
+                    watchStore.AddRef(watched);
+                    var watchItem = watchStore.Items[0];
+                    int changes = 0;
+                    watchStore.Changed += () => changes++;
+                    using var watcher = new OriginalFileWatcher(watchStore, Application.Current.Dispatcher);
+
+                    async Task<bool> WaitFor(Func<bool> cond)
+                    {
+                        for (int i = 0; i < 60 && !cond(); i++) await Task.Delay(50);
+                        return cond();
+                    }
+
+                    string renamed = Path.Combine(watchDir, "watched-renamed.txt");
+                    File.Move(watched, renamed);
+                    bool followedRename = await WaitFor(() =>
+                        string.Equals(watchItem.FilePath, renamed, StringComparison.OrdinalIgnoreCase) &&
+                        watchItem.DisplayName == "watched-renamed.txt");
+
+                    int before = changes;
+                    File.Delete(renamed);
+                    bool markedMissing = await WaitFor(() => changes > before) && watchItem.IsMissing;
+
+                    before = changes;
+                    await File.WriteAllTextAsync(renamed, "back again");
+                    bool restored = await WaitFor(() => changes > before) && !watchItem.IsMissing;
+
+                    AssertCase("T24", "Live watch: rename is followed, delete shows File not found, putting it back clears it",
+                        followedRename && markedMissing && restored,
+                        $"FollowedRename={followedRename}, MarkedMissing={markedMissing}, Restored={restored}");
                 }
 
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",

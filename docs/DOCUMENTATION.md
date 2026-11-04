@@ -4,7 +4,7 @@
 **Target Framework:** `.NET 10 LTS (net10.0-windows)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
-**Status:** 23/23 automated verification tests passing
+**Status:** 24/24 automated verification tests passing
 **UI language:** English
 
 ---
@@ -85,6 +85,11 @@ tray header shows the count.
 
 Cut items have a dashed orange outline, a scissors mark, and an orange "Cut · size" label.
 Pinned items show a blue pin at the card's top-left corner at all times.
+
+Files from Explorer are kept **by reference** (no copy). The tray watches their folders: rename a file
+and its card follows the new name; delete it or move it to another folder and the card dims to
+"File not found" right away; put it back and the card returns to normal. Items whose file is still
+missing are dropped the next time PokéTray starts.
 
 ### 3.4. Gengar's menu (right-click)
 * **Open tray / Close tray**, with the item count.
@@ -208,7 +213,7 @@ PokéTray\                              # Git repository root
 
 ---
 
-## 6. Verification Test Matrix (23/23 PASS)
+## 6. Verification Test Matrix (24/24 PASS)
 
 Run with `dotnet run --project src\PokeTray -- --full-test`. The report is written next to the executable
 (`full_test_report.txt`).
@@ -237,6 +242,7 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T21** | Pin & sort | Pinned first for every sort mode, "Clear tray" keeps pinned items, pin + time added survive a restart |
 | **T22** | Show in folder | Explorer selects the file; falls back to its folder when the file is gone |
 | **T23** | Single instance | A second launch is detected and wakes the running instance |
+| **T24** | Live watch of originals | Rename is followed, delete marks the card missing, restoring the file clears it |
 | **T19** | Tray persistence | Manifest round-trip, file migration from the old session, Cut restore, order kept, orphan cleanup |
 
 > Running the suite while the published app is open is safe for your tray files: test runs skip the

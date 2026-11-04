@@ -116,6 +116,9 @@ public sealed class BasketStore
         if (any) Changed?.Invoke();
     }
 
+    /// <summary>Items changed in place (renamed / missing / resized original): redraw and re-save.</summary>
+    public void NotifyItemsChanged() => Changed?.Invoke();
+
     public void SetPinned(BasketItem item, bool pinned)
     {
         if (!Items.Contains(item) || item.IsPinned == pinned) return;
