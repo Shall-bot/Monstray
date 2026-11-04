@@ -189,7 +189,7 @@
         </Setter>
     </Style>
 
-    <!-- Secondary glass button ("Reset ke atas taskbar") -->
+    <!-- Secondary glass button ("Back to the taskbar") -->
     <Style x:Key="PtGhostButton" TargetType="Button">
         <Setter Property="Height" Value="30" />
         <Setter Property="Foreground" Value="#F5F5F7" />

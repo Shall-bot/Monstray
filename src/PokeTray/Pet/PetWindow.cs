@@ -419,7 +419,7 @@ public sealed class PetWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(220, 38, 38))
                 : new SolidColorBrush(Color.FromRgb(22, 163, 74));
             _statusText.Text = isCut
-                ? $"✂ C-CUT +{addedCount}!"
+                ? $"✂ V-CUT +{addedCount}!"
                 : $"⚡ C-CATCH +{addedCount}!";
         });
     }
@@ -660,7 +660,7 @@ public sealed class PetWindow : Window
             _catchHitboxBorder.Visibility = Visibility.Collapsed;
             _statusBanner.Visibility = Visibility.Visible;
             _statusBanner.Background = new SolidColorBrush(Color.FromRgb(22, 163, 74));
-            _statusText.Text = "NOM! MASUK!";
+            _statusText.Text = "NOM! GOT IT!";
         }
         else
         {
@@ -946,17 +946,17 @@ public sealed class PetWindow : Window
 
         // Dark glass menu matching the tray. The Y-axis editor moved into its own popover.
         bool drawerOpen = _activeDrawer != null && _activeDrawer.IsLoaded;
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphTray, drawerOpen ? "Tutup tray" : "Buka tray",
-            $"{_store.Items.Count} item", ToggleDrawer));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphTray, drawerOpen ? "Close tray" : "Open tray",
+            _store.Items.Count == 1 ? "1 item" : $"{_store.Items.Count} items", ToggleDrawer));
         menu.Items.Add(Ui.MenuTheme.Item(_userPaused ? Ui.MenuTheme.GlyphPlay : Ui.MenuTheme.GlyphPause,
-            _userPaused ? "Jalankan pet" : "Diamkan pet", null, () => SetUserPaused(!_userPaused)));
+            _userPaused ? "Resume pet" : "Pause pet", null, () => SetUserPaused(!_userPaused)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphPosition, "Atur posisi pet…", null,
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphPosition, "Pet position…", null,
             () => Dispatcher.BeginInvoke(ShowPositionPopover, DispatcherPriority.Background)));
-        menu.Items.Add(Ui.MenuTheme.Toggle(Ui.MenuTheme.GlyphPower, "Jalan saat Windows nyala",
+        menu.Items.Add(Ui.MenuTheme.Toggle(Ui.MenuTheme.GlyphPower, "Start with Windows",
             StartupManager.IsAutoStartEnabled(), on => StartupManager.SetAutoStart(on)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Keluar", null, () => Application.Current.Shutdown()));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Quit", null, () => Application.Current.Shutdown()));
 
         menu.IsOpen = true;
     }

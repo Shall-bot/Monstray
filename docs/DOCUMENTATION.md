@@ -5,6 +5,7 @@
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
 **Status:** 22/22 automated verification tests passing
+**UI language:** English
 
 ---
 
@@ -68,13 +69,13 @@ tray header shows the count.
 | Action | How |
 |:---|:---|
 | Select | Click a card. Use `Ctrl`/`Shift`+click for several, drag on empty space for a marquee, or `Ctrl+A` for all |
-| Clear the selection | "Batal" in the header chip, or `Esc` |
+| Clear the selection | "Deselect" in the header chip, or `Esc` |
 | Remove one item | Hover the card, then click the round **✕** |
 | Remove the selection | `Delete` / `Backspace`, or the trash button |
 | Clear the tray | Trash button with nothing selected (pinned items are kept) |
 | Pin / unpin | Hover a card and click the round pin at its top-left corner, or press `P` on the selection |
 | Sort | The ⇅ button: Recently added, Name, Size or Type. Pinned items always stay first; the choice is remembered |
-| Undo a clear | "Urungkan" in the toast (5 s), or `Ctrl+Z` |
+| Undo a clear | "Undo" in the toast (5 s), or `Ctrl+Z` |
 | Drag out | Drag a card, or hold and drag the **↗** button to take everything (or the selection) |
 | Grid / List | Segmented control at the left of the toolbar |
 | Scroll | Mouse wheel scrolls the shelf sideways; a thin scrollbar appears on hover |
@@ -86,14 +87,14 @@ Cut items have a dashed orange outline, a scissors mark, and an orange "Cut · s
 Pinned items show a blue pin at the card's top-left corner at all times.
 
 ### 3.4. Gengar's menu (right-click)
-* **Buka tray / Tutup tray**, with the item count.
-* **Diamkan pet / Jalankan pet**: pause or resume walking.
-* **Atur posisi pet…**: opens a popover next to Gengar with a **Tinggi pet** slider (taskbar ↔ top of the
-  screen, arrow keys work too) and **Reset ke atas taskbar**.
-* **Jalan saat Windows nyala**: auto-start switch.
-* **Keluar**: quit. The tray contents are kept.
+* **Open tray / Close tray**, with the item count.
+* **Pause pet / Resume pet**: pause or resume walking.
+* **Pet position…**: opens a popover next to Gengar with a **Pet height** slider (taskbar ↔ top of the
+  screen, arrow keys work too) and **Back to the taskbar**.
+* **Start with Windows**: auto-start switch.
+* **Quit**: the tray contents are kept.
 
-The notification-area icon has the same dark menu, plus **Kosongkan tray**.
+The notification-area icon has the same dark menu, plus **Clear tray**.
 
 ### 3.5. The tray survives restarts
 Items stay in the tray across quitting, updating, Windows restarts and crashes. A file is only discarded

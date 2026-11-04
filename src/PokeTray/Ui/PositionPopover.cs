@@ -31,7 +31,7 @@ internal sealed class PositionPopover : Window
         _setOffset = setOffset;
         Resources.MergedDictionaries.Add(MenuTheme.Resources);
 
-        Title = "Posisi pet";
+        Title = "Pet position";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
@@ -46,7 +46,7 @@ internal sealed class PositionPopover : Window
         var titleRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 8) };
         titleRow.Children.Add(new TextBlock
         {
-            Text = "Tinggi pet",
+            Text = "Pet height",
             Foreground = new SolidColorBrush(Color.FromRgb(245, 245, 247)),
             FontSize = 12.5,
             FontWeight = FontWeights.SemiBold
@@ -65,7 +65,7 @@ internal sealed class PositionPopover : Window
             TickFrequency = 1,
             Value = Math.Clamp(-getOffset(), -80, 150)
         };
-        System.Windows.Automation.AutomationProperties.SetName(_slider, "Tinggi pet di atas taskbar");
+        System.Windows.Automation.AutomationProperties.SetName(_slider, "Pet height above the taskbar");
         _slider.ValueChanged += (_, e) =>
         {
             if (_syncing) return;
@@ -76,11 +76,11 @@ internal sealed class PositionPopover : Window
         var muted = new SolidColorBrush(Color.FromRgb(161, 161, 170));
         var scaleRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 4, 0, 12) };
         scaleRow.Children.Add(new TextBlock { Text = "Taskbar", Foreground = muted, FontSize = 11 });
-        var topLabel = new TextBlock { Text = "Atas layar", Foreground = muted, FontSize = 11 };
+        var topLabel = new TextBlock { Text = "Top of screen", Foreground = muted, FontSize = 11 };
         DockPanel.SetDock(topLabel, Dock.Right);
         scaleRow.Children.Add(topLabel);
 
-        var resetBtn = new Button { Content = "Reset ke atas taskbar", Style = (Style)MenuTheme.Resources["PtGhostButton"] };
+        var resetBtn = new Button { Content = "Back to the taskbar", Style = (Style)MenuTheme.Resources["PtGhostButton"] };
         resetBtn.Click += (_, _) =>
         {
             resetToTaskbar();

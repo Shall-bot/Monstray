@@ -232,7 +232,7 @@
         </Style.Triggers>
     </Style>
 
-    <!-- Small pill text button ("Batal" in the selection chip) -->
+    <!-- Small pill text button ("Deselect" in the selection chip) -->
     <Style x:Key="PtTextButton" TargetType="Button">
         <Setter Property="Foreground" Value="#C7DCFF" />
         <Setter Property="Background" Value="Transparent" />
@@ -257,7 +257,7 @@
         </Setter>
     </Style>
 
-    <!-- Blue pill action button ("Urungkan" in the toast) -->
+    <!-- Blue pill action button ("Undo" in the toast) -->
     <Style x:Key="PtAccentButton" TargetType="Button">
         <Setter Property="Foreground" Value="White" />
         <Setter Property="Background" Value="#E60A84FF" />

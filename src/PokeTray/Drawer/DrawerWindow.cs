@@ -297,11 +297,11 @@ public sealed class DrawerWindow : Window
         };
         var chipCancel = new Button
         {
-            Content = "Batal",
+            Content = "Deselect",
             Style = (Style)_styles["PtTextButton"],
             Margin = new Thickness(4, 0, 0, 0),
         };
-        Tip(chipCancel, "Batalkan pilihan");
+        Tip(chipCancel, "Clear selection");
         chipCancel.Click += (_, _) => _listBox!.UnselectAll();
         _selectionChip = new Border
         {
@@ -325,8 +325,8 @@ public sealed class DrawerWindow : Window
         var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
         // Segmented Grid / List
-        _gridBtn = CreateSegButton(GlyphGrid, "Tampilan grid");
-        _listBtn = CreateSegButton(GlyphList, "Tampilan list");
+        _gridBtn = CreateSegButton(GlyphGrid, "Grid view");
+        _listBtn = CreateSegButton(GlyphList, "List view");
         _gridBtn.IsChecked = true;
         _gridBtn.Click += (_, _) => SetListView(false);
         _listBtn.Click += (_, _) => SetListView(true);
@@ -349,7 +349,7 @@ public sealed class DrawerWindow : Window
 
         // Pause / resume pet
         bool isPaused = _getIsPaused();
-        _toggleMoveBtn = CreateIconButton(GlyphPause, "Diamkan pet");
+        _toggleMoveBtn = CreateIconButton(GlyphPause, "Pause pet");
         _toggleMoveBtn.Click += (_, _) =>
         {
             bool nextPaused = !_getIsPaused();
@@ -369,13 +369,13 @@ public sealed class DrawerWindow : Window
         });
 
         // Drag everything (or the selection) out
-        _dragAllBtn = CreateIconButton(GlyphDragOut, "Tahan & seret semua file keluar");
+        _dragAllBtn = CreateIconButton(GlyphDragOut, "Hold and drag all files out");
         _dragAllBtn.PreviewMouseLeftButtonDown += (_, e) => _dragStartPoint = e.GetPosition(this);
         _dragAllBtn.PreviewMouseMove += OnDragAllPreviewMouseMove;
         tools.Children.Add(_dragAllBtn);
 
         // Clear (all, or the selection) with Undo
-        _clearBtn = CreateIconButton(GlyphTrash, "Kosongkan tray", danger: true);
+        _clearBtn = CreateIconButton(GlyphTrash, "Clear tray", danger: true);
         _clearBtn.Click += (_, _) => ClearWithUndo();
         tools.Children.Add(_clearBtn);
 
@@ -393,8 +393,8 @@ public sealed class DrawerWindow : Window
             Style = (Style)_styles["PtPokeballButton"],
             Margin = new Thickness(6, 0, 0, 0),
         };
-        Tip(closeBtn, "Tutup tray");
-        AutomationPropertiesHelper.SetName(closeBtn, "Tutup tray");
+        Tip(closeBtn, "Close tray");
+        AutomationPropertiesHelper.SetName(closeBtn, "Close tray");
         closeBtn.Click += (_, _) => AnimateClose();
         tools.Children.Add(closeBtn);
 
@@ -963,7 +963,8 @@ public sealed class DrawerWindow : Window
 
         int count = _store.Items.Count;
         int cutCount = _store.Items.Count(i => i.IsCut);
-        _headerCountText.Text = cutCount > 0 ? $"{count} item · {cutCount} cut" : $"{count} item";
+        string itemsLabel = count == 1 ? "1 item" : $"{count} items";
+        _headerCountText.Text = cutCount > 0 ? $"{itemsLabel} · {cutCount} cut" : itemsLabel;
         _emptyPanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         _dragAllBtn.IsEnabled = count > 0;
 
@@ -1520,8 +1521,8 @@ public sealed class DrawerWindow : Window
             Opacity = 0,
             IsHitTestVisible = false // only clickable while it is visible
         };
-        Tip(btn, item.IsCut ? "Batal cut (file asli tetap aman)" : "Hapus dari tray");
-        AutomationPropertiesHelper.SetName(btn, $"Hapus {item.DisplayName} dari tray");
+        Tip(btn, item.IsCut ? "Cancel cut (the original stays where it is)" : "Remove from tray");
+        AutomationPropertiesHelper.SetName(btn, $"Remove {item.DisplayName} from tray");
         return btn;
     }
 
@@ -1569,12 +1570,12 @@ public sealed class DrawerWindow : Window
     }
 
     private static string BuildTooltip(BasketItem item) =>
-        $"{item.DisplayName}\nUkuran: {item.SizeFormatted}\nMode: {item.ModeBadge} ({item.SourceTag})\nPath: {item.FilePath}" +
-        (item.IsMissing ? "\nFile asli tidak ditemukan (dipindah atau dihapus)" : "");
+        $"{item.DisplayName}\nSize: {item.SizeFormatted}\nMode: {item.ModeBadge} ({item.SourceTag})\nPath: {item.FilePath}" +
+        (item.IsMissing ? "\nOriginal file not found (moved or deleted)" : "");
 
     private static string MetaText(BasketItem item)
     {
-        if (item.IsMissing) return "File tidak ditemukan";
+        if (item.IsMissing) return "File not found";
         return item.IsCut ? $"Cut · {item.SizeFormatted}" : item.SizeFormatted;
     }
 
@@ -1766,7 +1767,7 @@ public sealed class DrawerWindow : Window
             if (targets.Count == _store.Items.Count) _store.ClearAllFromDrawer();
             else _store.RemoveManyFromDrawer(targets);
             _lastCleared = removed;
-            ShowToast($"{removed.Count} file dikosongkan dari tray");
+            ShowToast(removed.Count == 1 ? "1 file cleared from the tray" : $"{removed.Count} files cleared from the tray");
         });
     }
 
@@ -1793,7 +1794,7 @@ public sealed class DrawerWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 12, 0)
         };
-        var undoBtn = new Button { Content = "Urungkan", Style = (Style)_styles["PtAccentButton"] };
+        var undoBtn = new Button { Content = "Undo", Style = (Style)_styles["PtAccentButton"] };
         undoBtn.Click += (_, _) => Undo();
 
         var progress = new ScaleTransform(1, 1);
@@ -1920,7 +1921,7 @@ public sealed class DrawerWindow : Window
             MaxWidth = 460,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-        sub.Inlines.Add(new Run("Tarik file ke sini atau ke pet. Saat sedang drag, tekan "));
+        sub.Inlines.Add(new Run("Drop files here or on the pet. While dragging, press "));
         sub.Inlines.Add(new InlineUIContainer(new Border
         {
             Background = B(0x24FF_FFFF),
@@ -1931,7 +1932,7 @@ public sealed class DrawerWindow : Window
             Margin = new Thickness(1, 0, 1, -3),
             Child = new TextBlock { Text = "C", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
         }));
-        sub.Inlines.Add(new Run(" untuk tangkap cepat ("));
+        sub.Inlines.Add(new Run(" to catch ("));
         sub.Inlines.Add(new InlineUIContainer(new Border
         {
             Background = B(0x24FF_FFFF),
@@ -1942,7 +1943,7 @@ public sealed class DrawerWindow : Window
             Margin = new Thickness(1, 0, 1, -3),
             Child = new TextBlock { Text = "V", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
         }));
-        sub.Inlines.Add(new Run(" = cut)."));
+        sub.Inlines.Add(new Run(" to cut)."));
 
         panel.Children.Add(new StackPanel
         {
@@ -1953,7 +1954,7 @@ public sealed class DrawerWindow : Window
                 iconBox,
                 new TextBlock
                 {
-                    Text = "Tray masih kosong",
+                    Text = "Your tray is empty",
                     Foreground = TextBrush,
                     FontWeight = FontWeights.SemiBold,
                     FontSize = 13,
@@ -1995,7 +1996,7 @@ public sealed class DrawerWindow : Window
                 },
                 new TextBlock
                 {
-                    Text = "Lepas untuk simpan ke tray",
+                    Text = "Drop to add to the tray",
                     Foreground = B(0xFFCF_E4FF),
                     FontSize = 13,
                     FontWeight = FontWeights.SemiBold
@@ -2069,15 +2070,15 @@ public sealed class DrawerWindow : Window
 
         int selectedCount = _listBox.SelectedItems.Count;
         _selectionChip.Visibility = selectedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _selectionChipText.Text = $"{selectedCount} dipilih";
-        Tip(_clearBtn, selectedCount > 0 ? "Hapus yang dipilih" : "Kosongkan tray");
-        Tip(_dragAllBtn, selectedCount > 0 ? "Tahan & seret yang dipilih keluar" : "Tahan & seret semua file keluar");
+        _selectionChipText.Text = $"{selectedCount} selected";
+        Tip(_clearBtn, selectedCount > 0 ? "Remove selected" : "Clear tray (pinned items stay)");
+        Tip(_dragAllBtn, selectedCount > 0 ? "Hold and drag the selection out" : "Hold and drag all files out");
     }
 
     public void UpdateMoveToggleButtonVisual(bool isPaused)
     {
         _toggleMoveBtn.Content = isPaused ? GlyphPlay : GlyphPause;
-        string tip = isPaused ? "Jalankan pet" : "Diamkan pet";
+        string tip = isPaused ? "Resume pet" : "Pause pet";
         Tip(_toggleMoveBtn, tip);
         AutomationPropertiesHelper.SetName(_toggleMoveBtn, tip);
     }

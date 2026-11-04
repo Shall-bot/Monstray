@@ -54,7 +54,7 @@ public sealed class TrayIconManager : IDisposable
             uFlags = NativeMethods.NIF_MESSAGE | NativeMethods.NIF_ICON | NativeMethods.NIF_TIP,
             uCallbackMessage = NativeMethods.WM_TRAYICON,
             hIcon = _customIconHandle,
-            szTip = "PokéTray - Keranjang File Sementara (Klik untuk buka laci)"
+            szTip = "PokéTray - click to open the tray"
         };
 
         NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data);
@@ -69,7 +69,7 @@ public sealed class TrayIconManager : IDisposable
             hWnd = _hwndSource.Handle,
             uID = TrayId,
             uFlags = NativeMethods.NIF_TIP,
-            szTip = $"PokéTray ({itemCount} item) - Klik untuk buka laci"
+            szTip = $"PokéTray ({itemCount} {(itemCount == 1 ? "item" : "items")}) - click to open the tray"
         };
         NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
     }
@@ -104,19 +104,19 @@ public sealed class TrayIconManager : IDisposable
     {
         var menu = Ui.MenuTheme.CreateMenu();
 
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphTray, "Buka tray", null, _onToggleDrawer));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphTray, "Open tray", null, _onToggleDrawer));
         menu.Items.Add(Ui.MenuTheme.Item(_isPaused ? Ui.MenuTheme.GlyphPlay : Ui.MenuTheme.GlyphPause,
-            _isPaused ? "Jalankan pet" : "Diamkan pet", null, () =>
+            _isPaused ? "Resume pet" : "Pause pet", null, () =>
             {
                 _isPaused = !_isPaused;
                 _onTogglePause(_isPaused);
             }));
-        menu.Items.Add(Ui.MenuTheme.Toggle(Ui.MenuTheme.GlyphPower, "Jalan saat Windows nyala",
+        menu.Items.Add(Ui.MenuTheme.Toggle(Ui.MenuTheme.GlyphPower, "Start with Windows",
             StartupManager.IsAutoStartEnabled(), on => StartupManager.SetAutoStart(on)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphClear, "Kosongkan tray", null, _onClearAll));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphClear, "Clear tray", null, _onClearAll));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Keluar", null, _onQuit));
+        menu.Items.Add(Ui.MenuTheme.Item(Ui.MenuTheme.GlyphExit, "Quit", null, _onQuit));
 
         menu.IsOpen = true;
     }
