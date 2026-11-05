@@ -997,6 +997,21 @@ public sealed class PetWindow : Window
         ToggleDrawer();
     }
 
+    /// <summary>
+    /// Keyboard shortcut (Alt+Q by default): open the tray under the mouse pointer, or close it when it is
+    /// already open. A tray that is still closing comes straight back.
+    /// </summary>
+    public void ToggleDrawerAtCursor()
+    {
+        if (_activeDrawer != null && _activeDrawer.IsLoaded)
+        {
+            BeginCloseDrawer();
+            return;
+        }
+        if (TryReopenClosingDrawer()) return;
+        OpenDrawer(GetCursorDipPosition());
+    }
+
     public void ToggleDrawer()
     {
         if (_activeDrawer != null && _activeDrawer.IsLoaded)
@@ -1009,9 +1024,14 @@ public sealed class PetWindow : Window
             return;
         }
 
+        OpenDrawer(null);
+    }
+
+    private void OpenDrawer(Point? cursorAnchor)
+    {
         var petRect = new Rect(Left, Top, Width, Height);
         _activeDrawer = new DrawerWindow(_store, petRect, () => _userPaused, SetUserPaused,
-            (data, shift) => _ingest.IngestDropAsync(data, shift));
+            (data, shift) => _ingest.IngestDropAsync(data, shift), cursorAnchor);
         _isDrawerShown = true;
         UpdateBadgeVisibility(animate: true); // the tray shows the count itself
         if (_state == PetState.Walk) SetState(PetState.Idle);

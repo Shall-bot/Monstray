@@ -1,0 +1,52 @@
+using System;
+using System.IO;
+using System.Text.Json;
+
+namespace PokeTray;
+
+/// <summary>
+/// User-editable settings in %LOCALAPPDATA%\PokeTray\settings.json.
+/// The file is created with the defaults on first run so it is easy to find and edit.
+/// </summary>
+public sealed class AppSettings
+{
+    public const string DefaultOpenTrayHotkey = "Alt+Q";
+
+    /// <summary>Global shortcut that opens the tray under the mouse pointer, e.g. "Alt+Q", "Ctrl+Shift+Space".</summary>
+    public string OpenTrayHotkey { get; set; } = DefaultOpenTrayHotkey;
+
+    public static string FilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "settings.json");
+
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+            {
+                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json);
+                if (loaded != null)
+                {
+                    if (string.IsNullOrWhiteSpace(loaded.OpenTrayHotkey)) loaded.OpenTrayHotkey = DefaultOpenTrayHotkey;
+                    return loaded;
+                }
+            }
+        }
+        catch
+        {
+            // Unreadable file: fall back to defaults (and leave the file alone so the user can fix it)
+            return new AppSettings();
+        }
+
+        var defaults = new AppSettings();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(defaults, Json));
+        }
+        catch { }
+        return defaults;
+    }
+}

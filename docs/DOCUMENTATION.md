@@ -4,7 +4,7 @@
 **Target Framework:** `.NET 10 LTS (net10.0-windows)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
-**Status:** 24/24 automated verification tests passing
+**Status:** 25/25 automated verification tests passing
 **UI language:** English
 
 ---
@@ -52,6 +52,13 @@ and no WinForms.
 | Click Gengar | Opens the tray with a macOS-style genie effect out of the pet |
 | Click Gengar again, the PokéBall (top-right of the tray), press `Esc`, or click anywhere outside | Closes the tray (genie back into the pet) |
 | Click Gengar while the animation is still running | The animation reverses immediately, with no waiting |
+
+| **`Alt+Q`** (anywhere) | Opens the tray right under the mouse pointer (above it near the bottom of the screen); the genie comes out of the pointer. Press again to close |
+
+The shortcut lives in `%LOCALAPPDATA%\PokeTray\settings.json` (`"openTrayHotkey": "Alt+Q"`). Change it to
+any combination with at least one modifier, e.g. `"Ctrl+Shift+Space"`, and restart PokéTray. While PokéTray
+runs, Windows sends that combination to PokéTray instead of the focused app (with Alt+Q, Office's
+"Search / Tell me" box is the only common app feature this takes over).
 
 While the tray is open, Gengar stands still (idle) and his item-count badge is hidden, because the
 tray header shows the count.
@@ -213,7 +220,7 @@ PokéTray\                              # Git repository root
 
 ---
 
-## 6. Verification Test Matrix (24/24 PASS)
+## 6. Verification Test Matrix (25/25 PASS)
 
 Run with `dotnet run --project src\PokeTray -- --full-test`. The report is written next to the executable
 (`full_test_report.txt`).
@@ -243,6 +250,7 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T22** | Show in folder | Explorer selects the file; falls back to its folder when the file is gone |
 | **T23** | Single instance | A second launch is detected and wakes the running instance |
 | **T24** | Live watch of originals | Rename is followed, delete marks the card missing, restoring the file clears it |
+| **T25** | Tray shortcut | `Alt+Q` / `Ctrl+Shift+Space` parse, plain keys rejected; tray placed below the pointer, above it near the screen bottom, clamped to the work area |
 | **T19** | Tray persistence | Manifest round-trip, file migration from the old session, Cut restore, order kept, orphan cleanup |
 
 > Running the suite while the published app is open is safe for your tray files: test runs skip the

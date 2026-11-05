@@ -49,6 +49,7 @@ public sealed class DrawerWindow : Window
     // ---- Genie ------------------------------------------------------------------------------
     private const double GenieStep = 2;    // slice height (px); thinner = smoother curve
     private const double GenieMouthW = 54; // funnel width where it enters the pet
+    private double _genieMouthW = GenieMouthW; // narrower when the genie comes out of the pointer
 
     // ---- Palette ------------------------------------------------------------------------------
     private static readonly Brush TrayFill = B(0xF022_2227);
@@ -177,7 +178,8 @@ public sealed class DrawerWindow : Window
         Rect petScreenRect,
         Func<bool>? getIsPaused = null,
         Action<bool>? setIsPaused = null,
-        Func<IDataObject, bool, Task<int>>? ingestDrop = null)
+        Func<IDataObject, bool, Task<int>>? ingestDrop = null,
+        Point? cursorAnchor = null)
     {
         _store = store;
         _getIsPaused = getIsPaused ?? (() => false);
@@ -202,7 +204,7 @@ public sealed class DrawerWindow : Window
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-        PositionWindow(petScreenRect);
+        if (cursorAnchor is Point cursor) PositionAtCursor(cursor); else PositionWindow(petScreenRect);
 
         _windowCanvas = new Canvas { Width = Width, Height = Height };
 
@@ -531,6 +533,43 @@ public sealed class DrawerWindow : Window
         }
 
         double anchorY = _trayAbove ? petRect.Top + PetAnchorInset : petRect.Bottom - PetAnchorInset;
+        ApplyLayout(trayLeft, trayTop, petCx, anchorY);
+    }
+
+    /// <summary>
+    /// Opened with the keyboard shortcut: the tray appears just below the mouse pointer (or above it when
+    /// there is no room below), and the genie comes out of the pointer instead of the pet.
+    /// </summary>
+    private void PositionAtCursor(Point cursor)
+    {
+        Rect work = GetWorkAreaForPoint(cursor);
+        var (trayLeft, trayTop, above) = ComputeCursorLayout(cursor, work);
+        _trayAbove = above;
+        _genieMouthW = CursorMouthW;
+        ApplyLayout(trayLeft, trayTop, cursor.X, cursor.Y);
+    }
+
+    private const double CursorGap = 14;     // space between the pointer and the tray
+    private const double CursorMouthW = 26;  // genie funnel width at the pointer
+
+    /// <summary>Tray rectangle for the pointer position: centred on it, below it if it fits, else above.</summary>
+    internal static (double Left, double Top, bool TrayAbove) ComputeCursorLayout(Point cursor, Rect work)
+    {
+        double left = cursor.X - TrayW / 2.0;
+        left = Math.Max(work.Left + 8, Math.Min(left, work.Right - TrayW - 8));
+
+        double top = cursor.Y + CursorGap;
+        if (top + TrayH <= work.Bottom - 8)
+        {
+            return (left, top, false);
+        }
+        top = cursor.Y - CursorGap - TrayH;
+        return (left, Math.Max(work.Top + 8, top), true);
+    }
+
+    /// <summary>Window size/position and genie region for a tray rectangle and a genie anchor point.</summary>
+    private void ApplyLayout(double trayLeft, double trayTop, double anchorX, double anchorY)
+    {
         double winLeft = trayLeft - ShadowPad;
         double winTop, winBottom;
         if (_trayAbove)
@@ -561,7 +600,7 @@ public sealed class DrawerWindow : Window
             _regionTop = Math.Min(anchorYWin, _trayTopWin);
             _regionH = Math.Max(TrayH, _trayTopWin + TrayH - _regionTop);
         }
-        _petDx = petCx - (trayLeft + TrayW / 2.0);
+        _petDx = anchorX - (trayLeft + TrayW / 2.0);
     }
 
     private static Rect GetWorkAreaForPoint(Point dipPoint)
@@ -910,7 +949,7 @@ public sealed class DrawerWindow : Window
                 Xf = xf,
                 WinY = winY,
                 K = k,
-                FunnelSx = 1 + (GenieMouthW / TrayW - 1) * s,
+                FunnelSx = 1 + (_genieMouthW / TrayW - 1) * s,
                 FunnelDx = _petDx * s
             });
         }

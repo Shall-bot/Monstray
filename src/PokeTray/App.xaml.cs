@@ -19,6 +19,7 @@ public partial class App : Application
     private TrayPersistence? _persistence; // null for test / tool runs
     private Interop.SingleInstance? _singleInstance; // null for test / tool runs
     private OriginalFileWatcher? _originalWatcher; // null for test / tool runs
+    private Interop.GlobalHotkey? _openTrayHotkey; // null for test / tool runs
     private IngestService? _ingestService;
     private PetWindow? _petWindow;
 
@@ -134,6 +135,16 @@ public partial class App : Application
         MainWindow = _petWindow;
         _petWindow.Show();
 
+        // Global shortcut: open the tray under the mouse pointer (settings.json, default Alt+Q)
+        var settings = AppSettings.Load();
+        _openTrayHotkey = Interop.GlobalHotkey.TryCreate(settings.OpenTrayHotkey, () => _petWindow?.ToggleDrawerAtCursor())
+                          ?? Interop.GlobalHotkey.TryCreate(AppSettings.DefaultOpenTrayHotkey, () => _petWindow?.ToggleDrawerAtCursor());
+        if (_openTrayHotkey is { IsRegistered: false })
+        {
+            LogCrash("Hotkey", new InvalidOperationException(
+                $"{_openTrayHotkey.Display} is already used by another app; the tray shortcut is disabled."));
+        }
+
         // Compact startup JIT allocations once window is rendered
         _ = Dispatcher.InvokeAsync(() =>
         {
@@ -152,6 +163,7 @@ public partial class App : Application
     {
         CleanupOnExit();
         _originalWatcher?.Dispose();
+        _openTrayHotkey?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);
     }
@@ -671,6 +683,28 @@ public partial class App : Application
                     AssertCase("T24", "Live watch: rename is followed, delete shows File not found, putting it back clears it",
                         followedRename && markedMissing && restored,
                         $"FollowedRename={followedRename}, MarkedMissing={markedMissing}, Restored={restored}");
+                }
+
+                // T25: tray shortcut - parsing and placement under the pointer
+                {
+                    bool altQ = Interop.GlobalHotkey.TryParse("Alt+Q", out uint m1, out uint vk1, out string d1) &&
+                                m1 == 0x0001 && vk1 == 0x51 && d1 == "Alt+Q";
+                    bool combo = Interop.GlobalHotkey.TryParse("ctrl + shift + space", out uint m2, out uint vk2, out string d2) &&
+                                 m2 == 0x0006 && vk2 == 0x20 && d2 == "Ctrl+Shift+Space";
+                    bool plainKeyRejected = !Interop.GlobalHotkey.TryParse("Q", out _, out _, out _);
+                    bool junkRejected = !Interop.GlobalHotkey.TryParse("Alt+Banana", out _, out _, out _);
+
+                    var work = new Rect(0, 0, 1920, 1040);
+                    var mid = Drawer.DrawerWindow.ComputeCursorLayout(new Point(900, 300), work);
+                    var nearBottom = Drawer.DrawerWindow.ComputeCursorLayout(new Point(900, 1000), work);
+                    var nearLeft = Drawer.DrawerWindow.ComputeCursorLayout(new Point(20, 300), work);
+                    bool belowWhenRoom = !mid.TrayAbove && mid.Top > 300 && Math.Abs(mid.Left - (900 - 300)) < 0.01;
+                    bool aboveNearBottom = nearBottom.TrayAbove && nearBottom.Top + 232 < 1000;
+                    bool clampedLeft = Math.Abs(nearLeft.Left - 8) < 0.01;
+
+                    AssertCase("T25", "Tray shortcut: Alt+Q parses, plain keys rejected; tray opens under the pointer (above it near the bottom)",
+                        altQ && combo && plainKeyRejected && junkRejected && belowWhenRoom && aboveNearBottom && clampedLeft,
+                        $"AltQ={altQ}, CtrlShiftSpace={combo}, PlainKeyRejected={plainKeyRejected}, JunkRejected={junkRejected}, Below={belowWhenRoom}, AboveNearBottom={aboveNearBottom}, ClampedLeft={clampedLeft}");
                 }
 
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",
