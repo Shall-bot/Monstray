@@ -14,7 +14,7 @@ namespace PokeTray.Interop;
 /// <summary>
 /// Implements Sal's Universal Drag + Press 'C' Quick-Catch shortcut across File Explorer, Google Chrome, Figma, and Desktop:
 /// 1. User drags file(s), image(s), link(s), or layer(s) (Left Mouse Button is held down).
-/// 2. User presses 'C' to catch a copy, or 'V' to catch it as a Cut (moved when dragged out).
+/// 2. User presses 'C' to catch a copy, or 'X' to catch it as a Cut, like Ctrl+X (moved when dragged out).
 /// 3. The 'C' keystroke is swallowed ONLY while Left Mouse Button is held down so:
 ///    - File Explorer does NOT type-ahead jump to a file starting with 'C'.
 ///    - Figma does NOT switch to the Comment tool ('C').
@@ -94,8 +94,8 @@ public sealed class QuickCatchGestureService : IDisposable
             int msg = wParam.ToInt32();
             int vkCode = Marshal.ReadInt32(lParam);
 
-            // Drag + C = catch a copy, Drag + V = catch as Cut
-            if (vkCode == NativeMethods.VK_C || vkCode == NativeMethods.VK_V)
+            // Drag + C = catch a copy, Drag + X = catch as Cut
+            if (vkCode == NativeMethods.VK_C || vkCode == NativeMethods.VK_X)
             {
                 if (msg == NativeMethods.WM_KEYDOWN)
                 {
@@ -109,10 +109,10 @@ public sealed class QuickCatchGestureService : IDisposable
                             if (!NativeMethods.GetPhysicalCursorPos(out var pt))
                                 NativeMethods.GetCursorPos(out pt);
 
-                            TriggerDragPressCInternal(pt, forceSimulateLButtonDown: false, isCut: vkCode == NativeMethods.VK_V);
+                            TriggerDragPressCInternal(pt, forceSimulateLButtonDown: false, isCut: vkCode == NativeMethods.VK_X);
                         }
 
-                        // Swallow the key while LButton is held so Explorer never jumps the selection to 'C'/'V'
+                        // Swallow the key while LButton is held so Explorer never jumps the selection to 'C'/'X'
                         // files and Figma never switches to the Comment ('C') tool during a drag.
                         return new IntPtr(1);
                     }

@@ -61,7 +61,7 @@ tray header shows the count.
 * **Hold `Shift`** while dropping to store a **Cut** reference. The original file is moved only when you
   drag it out of the tray.
 * **Quick-Catch:** while dragging something anywhere (Explorer, Chrome, Figma…), press **`C`** to catch it
-  without moving the mouse to Gengar. Press **`V`** instead to catch it as a Cut.
+  without moving the mouse to Gengar. Press **`X`** instead to catch it as a Cut.
 * Supported: Explorer files, virtual files (Figma, 7-Zip, WinRAR, Outlook), raw images, browser links
   (saved as `.url`), and text snippets (saved as `.txt`).
 
@@ -163,7 +163,7 @@ After genie.js by Hakan Bilgin:
 
 ### 4.5. Quick-Catch
 Low-level `WH_KEYBOARD_LL` + `WH_MOUSE_LL` hooks: while the left button is held, `C` catches the dragged items
-and `V` catches them as a Cut. The key is swallowed during the drag so the source app does not react to it. It falls back from the active OLE payload to `IShellWindows` selection and the
+and `X` catches them as a Cut (like Ctrl+X). The key is swallowed during the drag so the source app does not react to it. It falls back from the active OLE payload to `IShellWindows` selection and the
 clipboard.
 
 ### 4.6. Sessions and persistence (`SessionManager.cs`, `Basket/TrayPersistence.cs`)
@@ -232,7 +232,7 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 | **T10** | Format priorities 3–5 | PNG stream, `.url`, `.txt` ingested |
 | **T11** | Thumbnails | Decoded bitmaps & shell icons |
 | **T12** | Pet + tray lifecycle | Open/close cycle without crash (memory reported) |
-| **T13** | Quick-Catch unit | `Drag + C` (catch) and `Drag + V` (catch as Cut) |
+| **T13** | Quick-Catch unit | `Drag + C` (catch) and `Drag + X` (catch as Cut) |
 | **T14** | Quick-Catch E2E | Simulated drag + `C` captures via clipboard fallback |
 | **T15** | Auto-start & assets | Run key, PokéBall icon, 88 Gengar frames |
 | **T16** | Pet animation & position | Walk 1× → Idle 2×, pause toggle, Y offset |

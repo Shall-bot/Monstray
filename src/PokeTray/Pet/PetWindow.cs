@@ -419,7 +419,7 @@ public sealed class PetWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(220, 38, 38))
                 : new SolidColorBrush(Color.FromRgb(22, 163, 74));
             _statusText.Text = isCut
-                ? $"✂ V-CUT +{addedCount}!"
+                ? $"✂ X-CUT +{addedCount}!"
                 : $"⚡ C-CATCH +{addedCount}!";
         });
     }

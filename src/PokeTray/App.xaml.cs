@@ -382,7 +382,7 @@ public partial class App : Application
             proc.Refresh();
             double closedDrawerPrivateMB = Math.Round(proc.PrivateMemorySize64 / (1024.0 * 1024.0), 2);
 
-            // T13: Quick-Catch Shortcut (Drag File + Press 'C') for Multi-File Copy & 'V' Cut
+            // T13: Quick-Catch Shortcut (Drag File + Press 'C') for Multi-File Copy & 'X' Cut
             string qcFile1 = Path.Combine(realExplorerSimDir, "quick_catch_1.txt");
             string qcFile2 = Path.Combine(realExplorerSimDir, "quick_catch_2.txt");
             string qcFileCut = Path.Combine(realExplorerSimDir, "quick_catch_cut.txt");
@@ -409,7 +409,7 @@ public partial class App : Application
                                lastCallbackWasCut &&
                                store.Items.Any(i => i.DisplayName == "quick_catch_cut.txt" && i.Kind == BasketItemKind.CutRef);
 
-                AssertCase("T13", "Quick-Catch: Drag + C catches files, Drag + V catches them as Cut",
+                AssertCase("T13", "Quick-Catch: Drag + C catches files, Drag + X catches them as Cut",
                     qcCopyOk && qcCutOk && triggeredCallbacks == 3,
                     $"CopyAdded={qcCopyAdded}, CutAdded={qcCutAdded}, TotalCallbacks={triggeredCallbacks}");
 

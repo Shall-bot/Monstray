@@ -1941,7 +1941,7 @@ public sealed class DrawerWindow : Window
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(5, 0, 5, 0),
             Margin = new Thickness(1, 0, 1, -3),
-            Child = new TextBlock { Text = "V", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
+            Child = new TextBlock { Text = "X", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White }
         }));
         sub.Inlines.Add(new Run(" to cut)."));
 
