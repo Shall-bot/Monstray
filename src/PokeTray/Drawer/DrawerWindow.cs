@@ -108,6 +108,7 @@ public sealed class DrawerWindow : Window
     private double _regionTop;
     private double _regionH;
     private double _petDx;
+    private double _trayLeftWin = ShadowPad; // tray x inside the window (wider window when the pet is off to the side)
 
     private readonly Canvas _windowCanvas;
     private readonly Grid _trayHost;
@@ -204,13 +205,13 @@ public sealed class DrawerWindow : Window
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-        if (cursorAnchor is Point cursor) PositionAtCursor(cursor); else PositionWindow(petScreenRect);
+        if (cursorAnchor is Point cursor) PositionAtCursor(cursor, petScreenRect); else PositionWindow(petScreenRect);
 
         _windowCanvas = new Canvas { Width = Width, Height = Height };
 
         // ---- Tray host (shadow + glow + glass shell) ----------------------------------------
         _trayHost = new Grid { Width = TrayW, Height = TrayH };
-        Canvas.SetLeft(_trayHost, ShadowPad);
+        Canvas.SetLeft(_trayHost, _trayLeftWin);
         Canvas.SetTop(_trayHost, _trayTopWin);
 
         // Soft shadow, drawn ONLY outside the tray: the caster needs an opaque fill, so its inside is
@@ -240,6 +241,7 @@ public sealed class DrawerWindow : Window
             Children = { shadowCaster }
         };
         Canvas.SetLeft(_shadowHost, 0);
+        Canvas.SetLeft(_shadowHost, _trayLeftWin - ShadowPad);
         Canvas.SetTop(_shadowHost, _trayTopWin - ShadowPad);
         _dropGlow = new Border
         {
@@ -540,17 +542,30 @@ public sealed class DrawerWindow : Window
     /// Opened with the keyboard shortcut: the tray appears just below the mouse pointer (or above it when
     /// there is no room below), and the genie comes out of the pointer instead of the pet.
     /// </summary>
-    private void PositionAtCursor(Point cursor)
+    /// <summary>
+    /// Opened with the keyboard shortcut: the tray appears just below the mouse pointer (or above it when
+    /// there is no room), but the genie still comes out of Gengar and flies to the tray, so the tray
+    /// always visibly belongs to the pet. Closing sends it back into Gengar.
+    /// </summary>
+    private void PositionAtCursor(Point cursor, Rect petRect)
     {
         Rect work = GetWorkAreaForPoint(cursor);
-        var (trayLeft, trayTop, above) = ComputeCursorLayout(cursor, work);
-        _trayAbove = above;
-        _genieMouthW = CursorMouthW;
-        ApplyLayout(trayLeft, trayTop, cursor.X, cursor.Y);
+        var (trayLeft, trayTop, _) = ComputeCursorLayout(cursor, work);
+        var (anchorX, anchorY, trayAbovePet) = ComputePetAnchor(petRect, trayTop);
+        _trayAbove = trayAbovePet;
+        ApplyLayout(trayLeft, trayTop, anchorX, anchorY);
+    }
+
+    /// <summary>Where the genie funnel ends on the pet, and whether the tray is above it.</summary>
+    internal static (double X, double Y, bool TrayAbove) ComputePetAnchor(Rect petRect, double trayTop)
+    {
+        double petCx = petRect.Left + petRect.Width / 2.0;
+        bool trayAbove = trayTop + TrayH / 2.0 <= petRect.Top + petRect.Height / 2.0;
+        double y = trayAbove ? petRect.Top + PetAnchorInset : petRect.Bottom - PetAnchorInset;
+        return (petCx, y, trayAbove);
     }
 
     private const double CursorGap = 14;     // space between the pointer and the tray
-    private const double CursorMouthW = 26;  // genie funnel width at the pointer
 
     /// <summary>Tray rectangle for the pointer position: centred on it, below it if it fits, else above.</summary>
     internal static (double Left, double Top, bool TrayAbove) ComputeCursorLayout(Point cursor, Rect work)
@@ -570,7 +585,11 @@ public sealed class DrawerWindow : Window
     /// <summary>Window size/position and genie region for a tray rectangle and a genie anchor point.</summary>
     private void ApplyLayout(double trayLeft, double trayTop, double anchorX, double anchorY)
     {
-        double winLeft = trayLeft - ShadowPad;
+        // The window covers the tray, its shadow and the whole genie path to the anchor (which may be
+        // far to the side when the tray opens at the pointer). Transparent parts let clicks through.
+        double reach = _genieMouthW / 2.0 + 6;
+        double winLeft = Math.Min(trayLeft - ShadowPad, anchorX - reach);
+        double winRight = Math.Max(trayLeft + TrayW + ShadowPad, anchorX + reach);
         double winTop, winBottom;
         if (_trayAbove)
         {
@@ -585,9 +604,10 @@ public sealed class DrawerWindow : Window
 
         Left = winLeft;
         Top = winTop;
-        Width = TrayW + ShadowPad * 2;
+        Width = winRight - winLeft;
         Height = winBottom - winTop;
 
+        _trayLeftWin = trayLeft - winLeft;
         _trayTopWin = trayTop - winTop;
         double anchorYWin = anchorY - winTop;
         if (_trayAbove)
@@ -938,7 +958,7 @@ public sealed class DrawerWindow : Window
                 SnapsToDevicePixels = false
             };
             double winY = regionTopSnapped + i * _genieStepDip;
-            Canvas.SetLeft(rect, ShadowPad);
+            Canvas.SetLeft(rect, _trayLeftWin);
             Canvas.SetTop(rect, winY);
             _genieLayer.Children.Add(rect);
 

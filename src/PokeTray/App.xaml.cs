@@ -702,9 +702,16 @@ public partial class App : Application
                     bool aboveNearBottom = nearBottom.TrayAbove && nearBottom.Top + 232 < 1000;
                     bool clampedLeft = Math.Abs(nearLeft.Left - 8) < 0.01;
 
-                    AssertCase("T25", "Tray shortcut: Alt+Q parses, plain keys rejected; tray opens under the pointer (above it near the bottom)",
-                        altQ && combo && plainKeyRejected && junkRejected && belowWhenRoom && aboveNearBottom && clampedLeft,
-                        $"AltQ={altQ}, CtrlShiftSpace={combo}, PlainKeyRejected={plainKeyRejected}, JunkRejected={junkRejected}, Below={belowWhenRoom}, AboveNearBottom={aboveNearBottom}, ClampedLeft={clampedLeft}");
+                    // the genie still starts at the pet: tray above the pet -> funnel ends at the pet's head
+                    var petRect = new Rect(1500, 950, 88, 82);
+                    var anchorAbove = Drawer.DrawerWindow.ComputePetAnchor(petRect, 200);
+                    var anchorBelow = Drawer.DrawerWindow.ComputePetAnchor(new Rect(1500, 100, 88, 82), 600);
+                    bool genieFromPet = anchorAbove.TrayAbove && Math.Abs(anchorAbove.X - 1544) < 0.01 && anchorAbove.Y > 950 &&
+                                        !anchorBelow.TrayAbove && anchorBelow.Y < 182;
+
+                    AssertCase("T25", "Tray shortcut: Alt+Q parses, plain keys rejected; tray opens under the pointer, genie from the pet",
+                        altQ && combo && plainKeyRejected && junkRejected && belowWhenRoom && aboveNearBottom && clampedLeft && genieFromPet,
+                        $"AltQ={altQ}, CtrlShiftSpace={combo}, PlainKeyRejected={plainKeyRejected}, JunkRejected={junkRejected}, Below={belowWhenRoom}, AboveNearBottom={aboveNearBottom}, ClampedLeft={clampedLeft}, GenieFromPet={genieFromPet}");
                 }
 
                 AssertCase("T19", "Isi tray tetap ada setelah restart (manifest, pindah file sesi lama, Cut, hapus orphan)",

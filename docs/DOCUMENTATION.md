@@ -53,7 +53,7 @@ and no WinForms.
 | Click Gengar again, the PokéBall (top-right of the tray), press `Esc`, or click anywhere outside | Closes the tray (genie back into the pet) |
 | Click Gengar while the animation is still running | The animation reverses immediately, with no waiting |
 
-| **`Alt+Q`** (anywhere) | Opens the tray right under the mouse pointer (above it near the bottom of the screen); the genie comes out of the pointer. Press again to close |
+| **`Alt+Q`** (anywhere) | Opens the tray right under the mouse pointer (above it near the bottom of the screen). The genie still flies out of Gengar to that spot, and back into him on close. Press again to close |
 
 The shortcut lives in `%LOCALAPPDATA%\PokeTray\settings.json` (`"openTrayHotkey": "Alt+Q"`). Change it to
 any combination with at least one modifier, e.g. `"Ctrl+Shift+Space"`, and restart PokéTray. While PokéTray
