@@ -18,6 +18,21 @@ public sealed class AppSettings
     /// <summary>Play the Windows notification sound when a Pomodoro phase or a countdown ends.</summary>
     public bool TimerSound { get; set; } = true;
 
+    /// <summary>Use the GPU for drawing (more memory: the graphics driver loads into the process). Default: off.</summary>
+    public bool GpuRendering { get; set; }
+
+    /// <summary>Reads only "gpuRendering" without creating the file (needed before any window exists).</summary>
+    public static bool PeekGpuRendering()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+            return doc.RootElement.TryGetProperty("gpuRendering", out var v) && v.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
+
     public static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "settings.json");
 

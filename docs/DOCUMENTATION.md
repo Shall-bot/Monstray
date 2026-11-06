@@ -311,8 +311,28 @@ Run with `dotnet run --project src\PokeTray -- --full-test`. The report is writt
 
 ## 7. Performance Notes
 
-| Metric | PokéTray (.NET 10 / WPF) |
-|:---|:---|
+Measured on this development PC (Intel UHD + RTX 4060 laptop, 125 % scaling), private memory:
+
+| Situation | GPU rendering (before) | Software rendering (default now) |
+|:---|---:|---:|
+| Pet only, idle | 73 MB | **47 MB** |
+| Tray open | 152 MB | **74 MB** |
+| After opening / closing the tray 5 times | 184 MB, growing | **71 MB**, stable |
+| Pet idle CPU (per 5 s) | 422 ms | **234 ms** |
+| Genie open + close, CPU per cycle | 1.26 s | 1.2 s |
+| Genie frame time, average | 9.4 ms | 9.6 ms |
+
+* **Why software rendering:** with hardware rendering, WPF loads the graphics driver into the process (Intel's D3D
+  driver and shader compiler alone map ~140 MB) and its caches keep growing. All PokéTray windows are small, so the
+  CPU renders them at the same frame rate. `"gpuRendering": true` in `settings.json` switches back.
+* **Genie drawn on the CPU:** the tray snapshot is resampled into one `WriteableBitmap`, one device-pixel row at a
+  time (16.16 fixed-point bilinear, two colour channels per multiply), only the area that changed is redrawn. This
+  replaced ~120 brush-filled slice rectangles and makes the curve smoother (1 px rows instead of 2 px). The last frame
+  is pixel-identical to the live tray (max difference 1/255), so the hand-over has no jump.
+* **Shadow cached:** the tray's blurred shadow is rasterised once (`BitmapCache`) instead of re-blurred every frame.
+* Heavy libraries (SkiaSharp, PdfPig, OpenXML, Windows OCR) load only when Quick Look / Convert first needs them.
+
+---|:---|
 | RAM footprint (working set, idle) | ~30 MB |
 | Genie animation | Per-frame driver on the render thread; one bitmap draw per pixel |
 | Binary size (framework-dependent) | ~5 MB |

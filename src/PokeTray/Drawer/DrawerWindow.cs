@@ -48,7 +48,6 @@ public sealed class DrawerWindow : Window
     private const double RowH = 38;
 
     // ---- Genie ------------------------------------------------------------------------------
-    private const double GenieStep = 2;    // slice height (px); thinner = smoother curve
     private const double GenieMouthW = 54; // funnel width where it enters the pet
     private double _genieMouthW = GenieMouthW; // narrower when the genie comes out of the pointer
 
@@ -250,7 +249,9 @@ public sealed class DrawerWindow : Window
                 GeometryCombineMode.Exclude,
                 new RectangleGeometry(new Rect(0, 0, shW, shH)),
                 new RectangleGeometry(new Rect(ShadowPad + 0.5, ShadowPad + 0.5, TrayW - 1, TrayH - 1), 9.5, 9.5)),
-            Children = { shadowCaster }
+            Children = { shadowCaster },
+            // The blur is rasterised once and reused while the opacity animates (software rendering would re-blur every frame)
+            CacheMode = new BitmapCache()
         };
         Canvas.SetLeft(_shadowHost, 0);
         Canvas.SetLeft(_shadowHost, _trayLeftWin - ShadowPad);
@@ -734,19 +735,21 @@ public sealed class DrawerWindow : Window
     // separate clocks to drift apart. Each slice is a Rectangle filled with an ImageBrush whose
     // Viewbox picks exactly its own band of the snapshot, so the GPU draws each pixel once
     // (the previous version drew the full snapshot into every slice and clipped it).
-    private sealed class GenieSlice
-    {
-        public Rectangle Rect = null!;
-        public ImageBrush Brush = null!;
-        public MatrixTransform Xf = null!;
-        public double WinY;      // slice top in window coordinates
-        public double K;         // 0 at the tray's far edge, 1 at the pet
-        public double FunnelSx;  // width factor inside the funnel
-        public double FunnelDx;  // horizontal drift towards the pet
-    }
-
-    private readonly List<GenieSlice> _slices = new();
-    private double _genieStepDip = GenieStep; // slice height snapped to whole device pixels
+    // ---- Genie: drawn on the CPU into one bitmap, one device-pixel row at a time ----
+    // (Software rendering: no GPU driver in the process, ~70 MB instead of ~180 MB. One bitmap per frame is
+    // also far cheaper than ~120 brush-filled slices, and 1-px rows make the curve smoother than 2-px slices.)
+    private WriteableBitmap? _genieBmp;
+    private Image? _genieImage;
+    private int[] _snapPx = Array.Empty<int>();   // tray snapshot, premultiplied BGRA
+    private int _snapW, _snapH;                   // snapshot size (device px)
+    private int _genieRows, _genieCols;           // genie bitmap size (device px)
+    private double _dpiX = 1, _dpiY = 1;
+    private double _regionTopSnapped;
+    private double[] _rowSx = Array.Empty<double>(), _rowDx = Array.Empty<double>(), _rowStart = Array.Empty<double>();
+    private bool HasGenie => _genieRows > 0;
+    // Area drawn in the previous frame (device px, right/bottom exclusive): only that area and the new one
+    // are cleared and handed to the compositor, not the whole bitmap.
+    private int _lastTop, _lastBottom, _lastLeft, _lastRight;
     private double _genieHidden;            // flow offset where the content is fully inside the pet
     private int _genieDir;                  // +1 opening, -1 closing
     private double _genieDurMs;
@@ -775,7 +778,7 @@ public sealed class DrawerWindow : Window
             return;
         }
 
-        BuildGenieSlices(snapshot);
+        BuildGenie(snapshot);
         _genieT = 0;
         ApplyGenie(0);
         StartGenie(+1, GenieOpenMs, OnGenieOpened);
@@ -799,7 +802,7 @@ public sealed class DrawerWindow : Window
         if (!_isClosingAnimated || !IsLoaded) return false;
         _isClosingAnimated = false;
 
-        if (_slices.Count > 0)
+        if (HasGenie)
         {
             StartGenie(+1, GenieOpenMs, OnGenieOpened);
         }
@@ -842,7 +845,7 @@ public sealed class DrawerWindow : Window
         }
 
         // Still opening? Reverse from the current pose instead of restarting.
-        if (_genieRunning && _slices.Count > 0)
+        if (_genieRunning && HasGenie)
         {
             StartGenie(-1, GenieCloseMs, Finish);
             return;
@@ -858,7 +861,7 @@ public sealed class DrawerWindow : Window
             return;
         }
 
-        BuildGenieSlices(snapshot);
+        BuildGenie(snapshot);
         _genieT = 1;
         ApplyGenie(1);
         _trayHost.Opacity = 0;
@@ -884,8 +887,11 @@ public sealed class DrawerWindow : Window
 
     private void ClearGenie()
     {
-        _slices.Clear();
         _genieLayer.Children.Clear();
+        _genieImage = null;
+        _genieBmp = null;
+        _snapPx = Array.Empty<int>();
+        _genieRows = _genieCols = 0;
         _genieRunning = false;
     }
 
@@ -924,35 +930,90 @@ public sealed class DrawerWindow : Window
     ///    rolling towards the pet, so the curve "unbends" like macOS instead of snapping open.
     /// Closing plays the same pose backwards: the pet side pinches first, then the content is sucked in.
     /// </summary>
-    private void ApplyGenie(double t)
+    private unsafe void ApplyGenie(double t)
     {
         // The shadow is not part of the snapshot; it fades with the last stretch of the pose so the
         // hand-over to the live tray (and back) has no visible step.
         _shadowHost.Opacity = SmoothStep(Clamp01((t - 0.72) / 0.28));
+        var bmp = _genieBmp;
+        if (bmp == null) return;
 
         double flow = EaseInOutCubic(Clamp01(t / 0.74));
-        double offset = _genieHidden * (1 - flow);
-        double cx = TrayW / 2;
+        double offsetPx = _genieHidden * (1 - flow) * _dpiY;
+        double centreBase = (_trayLeftWin + TrayW / 2) * _dpiX;
+        double trayTopPx = _trayTopWin * _dpiY, regionTopPx = _regionTopSnapped * _dpiY;
+        int cols = _genieCols, snapW = _snapW, snapH = _snapH;
 
-        foreach (var sl in _slices)
+        bmp.Lock();
+        try
         {
-            double start = 0.36 + 0.30 * sl.K;
-            double fan = SmoothStep(EaseOutCubic(Clamp01((t - start) / 0.34)));
-            double sx = sl.FunnelSx + (1 - sl.FunnelSx) * fan;
-            double dx = sl.FunnelDx * (1 - fan);
-
-            // Which band of the tray snapshot is visible in this slice right now
-            double contentY = sl.WinY - _trayTopWin - offset;
-            if (contentY + _genieStepDip <= 0 || contentY >= TrayH)
+            int* dst0 = (int*)bmp.BackBuffer;
+            int stride = bmp.BackBufferStride / 4;
+            int curTop = int.MaxValue, curBottom = 0, curLeft = int.MaxValue, curRight = 0;
+            fixed (int* src0 = _snapPx)
             {
-                if (sl.Rect.Visibility != Visibility.Hidden) sl.Rect.Visibility = Visibility.Hidden;
-                continue;
-            }
-            if (sl.Rect.Visibility != Visibility.Visible) sl.Rect.Visibility = Visibility.Visible;
+                for (int r = 0; r < _genieRows; r++)
+                {
+                    int* d = dst0 + r * stride;
+                    if (r >= _lastTop && r < _lastBottom && _lastRight > _lastLeft)
+                    {
+                        new Span<int>(d + _lastLeft, _lastRight - _lastLeft).Clear();
+                    }
 
-            sl.Brush.Viewbox = new Rect(0, contentY, TrayW, _genieStepDip);
-            // scale around the slice centre, then drift towards the pet
-            sl.Xf.Matrix = new Matrix(sx, 0, 0, 1, cx * (1 - sx) + dx, 0);
+                    // Which band of the snapshot this row shows (fractional: blended between two rows)
+                    double cy = regionTopPx + r - trayTopPx - offsetPx;
+                    if (cy <= -1 || cy >= snapH) continue;
+
+                    double fan = SmoothStep(EaseOutCubic(Clamp01((t - _rowStart[r]) / 0.34)));
+                    double sx = _rowSx[r] + (1 - _rowSx[r]) * fan;
+                    double dx = _rowDx[r] * (1 - fan) * _dpiX;
+
+                    int y0 = (int)Math.Floor(cy);
+                    int wy1 = (int)((cy - y0) * 256);
+                    int* row0 = y0 >= 0 ? src0 + y0 * snapW : null;
+                    int* row1 = y0 + 1 < snapH && wy1 > 0 ? src0 + (y0 + 1) * snapW : null;
+
+                    // scale around the tray centre, then drift towards the pet
+                    double left = centreBase + dx - snapW * sx / 2;
+                    int x0 = Math.Max(0, (int)Math.Floor(left)), x1 = Math.Min(cols, (int)Math.Ceiling(left + snapW * sx));
+                    if (x1 <= x0) continue;
+                    if (r < curTop) curTop = r;
+                    curBottom = r + 1;
+                    if (x0 < curLeft) curLeft = x0;
+                    if (x1 > curRight) curRight = x1;
+                    // Source x in 16.16 fixed point, stepped per destination pixel (no per-pixel division)
+                    double inv = 1 / sx;
+                    long u = (long)(((x0 + 0.5 - left) * inv - 0.5) * 65536);
+                    long du = (long)(inv * 65536);
+                    for (int x = x0; x < x1; x++, u += du)
+                    {
+                        int ix = (int)(u >> 16);                 // floor (arithmetic shift)
+                        int wx1 = (int)((u >> 8) & 0xFF);
+                        uint c00 = 0, c01 = 0, c10 = 0, c11 = 0;
+                        if (ix >= 0 && ix < snapW)
+                        {
+                            if (row0 != null) c00 = (uint)row0[ix];
+                            if (row1 != null) c10 = (uint)row1[ix];
+                        }
+                        if (ix + 1 >= 0 && ix + 1 < snapW && wx1 != 0)
+                        {
+                            if (row0 != null) c01 = (uint)row0[ix + 1];
+                            if (row1 != null) c11 = (uint)row1[ix + 1];
+                        }
+                        uint top = wx1 == 0 ? c00 : Lerp(c00, c01, wx1);
+                        uint px = wy1 == 0 ? top : Lerp(top, wx1 == 0 ? c10 : Lerp(c10, c11, wx1), wy1);
+                        d[x] = (int)px;
+                    }
+                }
+            }
+            int dTop = Math.Min(curTop, _lastTop), dBottom = Math.Max(curBottom, _lastBottom);
+            int l = Math.Min(curLeft, _lastLeft), rgt = Math.Max(curRight, _lastRight);
+            if (dBottom > dTop && rgt > l) bmp.AddDirtyRect(new Int32Rect(l, dTop, rgt - l, dBottom - dTop));
+            _lastTop = curTop; _lastBottom = curBottom; _lastLeft = curLeft; _lastRight = curRight;
+        }
+        finally
+        {
+            bmp.Unlock();
         }
     }
 
@@ -990,61 +1051,60 @@ public sealed class DrawerWindow : Window
     /// Builds the slice stack covering the region between the tray's far edge and the pet,
     /// shaped as genie.js's sine funnel (full width at the far edge, mouth width at the pet).
     /// </summary>
-    private void BuildGenieSlices(BitmapSource snapshot)
+    /// <summary>Blends two premultiplied BGRA pixels, w = 0..256 towards b (two channels per multiply).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static uint Lerp(uint a, uint b, int w)
+    {
+        uint iw = (uint)(256 - w), uw = (uint)w;
+        uint rb = (((a & 0x00FF00FFu) * iw + (b & 0x00FF00FFu) * uw) >> 8) & 0x00FF00FFu;
+        uint ag = (((a >> 8) & 0x00FF00FFu) * iw + ((b >> 8) & 0x00FF00FFu) * uw) & 0xFF00FF00u;
+        return rb | ag;
+    }
+
+    private void BuildGenie(BitmapSource snapshot)
     {
         ClearGenie();
+        try { var dpi = VisualTreeHelper.GetDpi(this); _dpiX = dpi.DpiScaleX; _dpiY = dpi.DpiScaleY; } catch { }
 
-        // Slices sit exactly on the device-pixel grid and touch without overlapping. Overlap would
-        // double-draw the translucent glass (denser, striped bands); gaps would show seams.
-        double scaleY = 1.0;
-        try { scaleY = VisualTreeHelper.GetDpi(this).DpiScaleY; } catch { }
-        int stepPx = Math.Max(1, (int)Math.Round(GenieStep * scaleY));
-        _genieStepDip = stepPx / scaleY;
-        double regionTopSnapped = Math.Round(_regionTop * scaleY) / scaleY;
+        _snapW = snapshot.PixelWidth;
+        _snapH = snapshot.PixelHeight;
+        _snapPx = new int[_snapW * _snapH];
+        snapshot.CopyPixels(_snapPx, _snapW * 4, 0);
 
-        int n = (int)Math.Ceiling((_regionH + (_regionTop - regionTopSnapped)) / _genieStepDip);
+        // The bitmap sits exactly on the device-pixel grid: rows never overlap or leave seams
+        _regionTopSnapped = Math.Round(_regionTop * _dpiY) / _dpiY;
+        _genieRows = (int)Math.Ceiling((_regionH + (_regionTop - _regionTopSnapped)) * _dpiY);
+        _genieCols = (int)Math.Ceiling(Width * _dpiX);
         double trayTopInRegion = _trayTopWin - _regionTop;
         _genieHidden = _trayAbove ? _regionH - trayTopInRegion : -(trayTopInRegion + TrayH);
 
-        for (int i = 0; i < n; i++)
+        _rowSx = new double[_genieRows];
+        _rowDx = new double[_genieRows];
+        _rowStart = new double[_genieRows];
+        for (int r = 0; r < _genieRows; r++)
         {
-            double k = (i + 0.5) / n;
+            double k = (r + 0.5) / _genieRows;
             if (!_trayAbove) k = 1 - k;
-            double s = (1 - Math.Cos(Math.PI * k)) / 2;
-
-            var brush = new ImageBrush(snapshot)
-            {
-                Stretch = Stretch.Fill,
-                ViewboxUnits = BrushMappingMode.Absolute,
-                TileMode = TileMode.None
-            };
-            RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.Linear);
-            RenderOptions.SetCachingHint(brush, CachingHint.Cache);
-            var xf = new MatrixTransform();
-            var rect = new Rectangle
-            {
-                Width = TrayW,
-                Height = _genieStepDip,
-                Fill = brush,
-                RenderTransform = xf,
-                SnapsToDevicePixels = false
-            };
-            double winY = regionTopSnapped + i * _genieStepDip;
-            Canvas.SetLeft(rect, _trayLeftWin);
-            Canvas.SetTop(rect, winY);
-            _genieLayer.Children.Add(rect);
-
-            _slices.Add(new GenieSlice
-            {
-                Rect = rect,
-                Brush = brush,
-                Xf = xf,
-                WinY = winY,
-                K = k,
-                FunnelSx = 1 + (_genieMouthW / TrayW - 1) * s,
-                FunnelDx = _petDx * s
-            });
+            double s = (1 - Math.Cos(Math.PI * k)) / 2;   // genie.js sine funnel
+            _rowSx[r] = 1 + (_genieMouthW / TrayW - 1) * s;
+            _rowDx[r] = _petDx * s;
+            _rowStart[r] = 0.36 + 0.30 * k;
         }
+
+        _genieBmp = new WriteableBitmap(_genieCols, _genieRows, 96 * _dpiX, 96 * _dpiY, PixelFormats.Pbgra32, null);
+        _lastTop = int.MaxValue; _lastBottom = 0; _lastLeft = int.MaxValue; _lastRight = 0; // nothing drawn yet
+        _genieImage = new Image
+        {
+            Source = _genieBmp,
+            Width = _genieCols / _dpiX,
+            Height = _genieRows / _dpiY,
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false
+        };
+        RenderOptions.SetBitmapScalingMode(_genieImage, BitmapScalingMode.NearestNeighbor);
+        Canvas.SetLeft(_genieImage, 0);
+        Canvas.SetTop(_genieImage, _regionTopSnapped);
+        _genieLayer.Children.Add(_genieImage);
     }
 
     // =====================================================================================

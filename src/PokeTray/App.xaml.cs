@@ -26,6 +26,14 @@ public partial class App : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        // Software rendering (CPU) by default: all PokéTray windows are small, and keeping the GPU driver out of
+        // the process saves ~110 MB (Intel's D3D driver alone maps ~140 MB) with the same frame rate and CPU cost.
+        // "gpuRendering": true in settings.json switches back to hardware rendering.
+        if (!AppSettings.PeekGpuRendering())
+        {
+            System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+        }
+
         base.OnStartup(e);
 
         // Resilience guard: catch unexpected UI or background exceptions so the app never silently vanishes
