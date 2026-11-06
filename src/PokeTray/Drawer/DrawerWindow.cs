@@ -16,6 +16,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using PokeTray.Basket;
+using PokeTray.Timers;
 using Path = System.IO.Path;
 
 namespace PokeTray.Drawer;
@@ -139,6 +140,15 @@ public sealed class DrawerWindow : Window
 
     private bool _isListView;
 
+    // Files | Timer tabs (the Timer tab only exists when a TimerService is supplied)
+    private readonly TimerService? _timer;
+    private TimerView? _timerView;
+    private Button? _filesTabBtn, _timerTabBtn, _closeBtnRef;
+    private Ellipse? _timerDot;
+    private StackPanel? _toolsPanel;
+    private bool _timerTabActive;
+    private Preview.QuickLookWindow? _quickLook;
+
     public enum SortMode { Recent, Name, Size, Type }
     private static SortMode _sortMode = LoadSortMode();
     private Button _sortBtn = null!;
@@ -180,9 +190,11 @@ public sealed class DrawerWindow : Window
         Func<bool>? getIsPaused = null,
         Action<bool>? setIsPaused = null,
         Func<IDataObject, bool, Task<int>>? ingestDrop = null,
-        Point? cursorAnchor = null)
+        Point? cursorAnchor = null,
+        TimerService? timer = null)
     {
         _store = store;
+        _timer = timer;
         _getIsPaused = getIsPaused ?? (() => false);
         _setIsPaused = setIsPaused ?? (_ => { });
         _ingestDrop = ingestDrop;
@@ -223,7 +235,7 @@ public sealed class DrawerWindow : Window
             Width = TrayW,
             Height = TrayH,
             Margin = new Thickness(ShadowPad),
-            CornerRadius = new CornerRadius(20),
+            CornerRadius = new CornerRadius(10),
             Background = B(0xFF12_1214),
             Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 30, ShadowDepth = 6, Direction = 270, Opacity = 0.5 }
         };
@@ -237,7 +249,7 @@ public sealed class DrawerWindow : Window
             Clip = new CombinedGeometry(
                 GeometryCombineMode.Exclude,
                 new RectangleGeometry(new Rect(0, 0, shW, shH)),
-                new RectangleGeometry(new Rect(ShadowPad + 0.5, ShadowPad + 0.5, TrayW - 1, TrayH - 1), 19.5, 19.5)),
+                new RectangleGeometry(new Rect(ShadowPad + 0.5, ShadowPad + 0.5, TrayW - 1, TrayH - 1), 9.5, 9.5)),
             Children = { shadowCaster }
         };
         Canvas.SetLeft(_shadowHost, 0);
@@ -246,7 +258,7 @@ public sealed class DrawerWindow : Window
         _dropGlow = new Border
         {
             Margin = new Thickness(-4),
-            CornerRadius = new CornerRadius(24),
+            CornerRadius = new CornerRadius(14),
             BorderThickness = new Thickness(4),
             BorderBrush = B(0x400A_84FF),
             Visibility = Visibility.Collapsed,
@@ -254,7 +266,7 @@ public sealed class DrawerWindow : Window
         };
         _rootBorder = new Border
         {
-            CornerRadius = new CornerRadius(20),
+            CornerRadius = new CornerRadius(10),
             Background = TrayFill,
             BorderBrush = TrayStroke,
             BorderThickness = new Thickness(1),
@@ -290,6 +302,24 @@ public sealed class DrawerWindow : Window
             Margin = new Thickness(8, 1, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
+        if (_timer != null)
+        {
+            _filesTabBtn = Pill.Segment("Files");
+            _timerTabBtn = Pill.Segment("Timer");
+            _timerDot = new Ellipse { Width = 6, Height = 6, Fill = Pill.Green, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            _timerTabBtn.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Children = { new TextBlock { Text = "Timer", VerticalAlignment = VerticalAlignment.Center }, _timerDot }
+            };
+            _filesTabBtn.Click += (_, _) => ShowTab(false, save: true);
+            _timerTabBtn.Click += (_, _) => ShowTab(true, save: true);
+            System.Windows.Automation.AutomationProperties.SetName(_filesTabBtn, "Files");
+            System.Windows.Automation.AutomationProperties.SetName(_timerTabBtn, "Timer");
+            var tabBar = Pill.Bar(new[] { _filesTabBtn, _timerTabBtn });
+            tabBar.Margin = new Thickness(12, 0, 0, 0);
+            leftHeader.Children.Add(tabBar);
+        }
         leftHeader.Children.Add(_headerCountText);
 
         _selectionChipText = new TextBlock
@@ -327,6 +357,14 @@ public sealed class DrawerWindow : Window
         topBarGrid.Children.Add(leftHeader);
 
         var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _toolsPanel = tools;
+        if (_timer != null)
+        {
+            _timerView = new TimerView(_timer);
+            _timerView.ModeBar.Margin = new Thickness(0, 0, 8, 0);
+            _timerView.ModeBar.Visibility = Visibility.Collapsed;
+            tools.Children.Add(_timerView.ModeBar);
+        }
 
         // Segmented Grid / List
         _gridBtn = CreateSegButton(GlyphGrid, "Grid view");
@@ -397,6 +435,7 @@ public sealed class DrawerWindow : Window
             Style = (Style)_styles["PtPokeballButton"],
             Margin = new Thickness(6, 0, 0, 0),
         };
+        _closeBtnRef = closeBtn;
         Tip(closeBtn, "Close tray");
         AutomationPropertiesHelper.SetName(closeBtn, "Close tray");
         closeBtn.Click += (_, _) => AnimateClose();
@@ -447,6 +486,11 @@ public sealed class DrawerWindow : Window
         contentGrid.Children.Add(_overlayCanvas);
         contentGrid.Children.Add(_emptyPanel);
         contentGrid.Children.Add(_dropOverlay);
+        if (_timerView != null)
+        {
+            _timerView.Visibility = Visibility.Collapsed;
+            contentGrid.Children.Add(_timerView);
+        }
         contentGrid.Children.Add(_toast);
         Grid.SetRow(contentGrid, 2);
         mainGrid.Children.Add(contentGrid);
@@ -468,17 +512,42 @@ public sealed class DrawerWindow : Window
 
         RebuildItems();
 
+        if (_timer != null)
+        {
+            _timer.Changed += UpdateTimerDot;
+            UpdateTimerDot();
+            ShowTab(LoadSetting("tab") == "timer", save: false);
+        }
+
         _store.Changed += OnStoreChanged;
         Closed += (_, _) =>
         {
+            if (_timer != null) _timer.Changed -= UpdateTimerDot;
             CompositionTarget.Rendering -= OnGenieFrame;
             _store.Changed -= OnStoreChanged;
             _toastTimer?.Stop();
         };
         KeyDown += OnDrawerKeyDown;
+        // Tab (or Shift+Tab) flips between the Files and Timer tabs instead of moving keyboard focus.
+        // Preview, so focus navigation never sees it first.
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Tab && _timer != null && !_genieRunning && (Keyboard.Modifiers & ~ModifierKeys.Shift) == ModifierKeys.None)
+            {
+                ShowTab(!_timerTabActive, save: true);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Space && !_timerTabActive && !_genieRunning && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                // Quick Look the selected item (Preview: the list box would otherwise use Space for selection)
+                OpenQuickLook(null);
+                e.Handled = true;
+            }
+        };
         Deactivated += (_, _) =>
         {
-            if (!_isDraggingOut && !_isAreaSelecting && IsLoaded && !_isClosingAnimated)
+            // The Quick Look window is part of the tray: activating it must not close the tray
+            if (!_isDraggingOut && !_isAreaSelecting && IsLoaded && !_isClosingAnimated && _quickLook == null)
             {
                 AnimateClose();
             }
@@ -748,6 +817,9 @@ public sealed class DrawerWindow : Window
     {
         if (_isClosingAnimated) return;
         _isClosingAnimated = true;
+        var ql = _quickLook;
+        _quickLook = null;
+        try { ql?.Close(); } catch { }
         _toastTimer?.Stop();
 
         void Finish()
@@ -1024,7 +1096,7 @@ public sealed class DrawerWindow : Window
         int cutCount = _store.Items.Count(i => i.IsCut);
         string itemsLabel = count == 1 ? "1 item" : $"{count} items";
         _headerCountText.Text = cutCount > 0 ? $"{itemsLabel} · {cutCount} cut" : itemsLabel;
-        _emptyPanel.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _emptyPanel.Visibility = count == 0 && !_timerTabActive ? Visibility.Visible : Visibility.Collapsed;
         _dragAllBtn.IsEnabled = count > 0;
 
         var newKnown = new HashSet<Guid>();
@@ -1095,7 +1167,7 @@ public sealed class DrawerWindow : Window
         var ring = new Border
         {
             Margin = new Thickness(-3),
-            CornerRadius = new CornerRadius(17),
+            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(3),
             BorderBrush = Brushes.Transparent,
             IsHitTestVisible = false
@@ -1104,7 +1176,7 @@ public sealed class DrawerWindow : Window
         var lift = new TranslateTransform();
         var card = new Border
         {
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(8),
             Background = CardFill,
             BorderBrush = item.IsCut ? Brushes.Transparent : CardStroke,
             BorderThickness = new Thickness(1),
@@ -1121,7 +1193,7 @@ public sealed class DrawerWindow : Window
         var thumbGrid = new Grid();
         var thumb = new Border
         {
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = new CornerRadius(6),
             Background = fill ? new ImageBrush(thumbSrc) { Stretch = Stretch.UniformToFill } : B(0x4D00_0000)
         };
         if (!fill && thumbSrc != null)
@@ -1195,8 +1267,8 @@ public sealed class DrawerWindow : Window
         {
             root.Children.Add(new Rectangle
             {
-                RadiusX = 14,
-                RadiusY = 14,
+                RadiusX = 8,
+                RadiusY = 8,
                 Stroke = CutDash,
                 StrokeThickness = 1,
                 StrokeDashArray = new DoubleCollection { 4, 3 },
@@ -1371,6 +1443,10 @@ public sealed class DrawerWindow : Window
         open.IsEnabled = exists;
         menu.Items.Add(open);
 
+        var look = Ui.MenuTheme.Item("\uE8A1", "Quick Look", "Space", () => OpenQuickLook(item));
+        look.IsEnabled = exists;
+        menu.Items.Add(look);
+
         var reveal = Ui.MenuTheme.Item("\uE838", "Show in folder", null, () => RevealInExplorer(item.FilePath));
         reveal.IsEnabled = exists || (folder != null && Directory.Exists(folder));
         menu.Items.Add(reveal);
@@ -1412,6 +1488,75 @@ public sealed class DrawerWindow : Window
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(item.FilePath) { UseShellExecute = true });
         }
         catch { }
+    }
+
+    public static void RevealPath(string filePath) => RevealInExplorer(filePath);
+
+    /// <summary>True when a screen point (device px) is on the tray or on its Quick Look window.</summary>
+    public bool ContainsScreenPointPx(Point px)
+    {
+        Rect tray = GetTrayScreenRectPx();
+        if (!tray.IsEmpty && tray.Contains(px)) return true;
+        Rect ql = _quickLook?.GetPanelScreenRectPx() ?? Rect.Empty;
+        return !ql.IsEmpty && ql.Contains(px);
+    }
+
+    // =====================================================================================
+    // Quick Look (Space)
+    // =====================================================================================
+
+    private void OpenQuickLook(BasketItem? item)
+    {
+        if (_quickLook != null)
+        {
+            _quickLook.AnimateClose();
+            return;
+        }
+        var items = OrderForDisplay(_store.Items, _sortMode).ToList();
+        if (items.Count == 0) return;
+        item ??= GetSelectedBasketItems().FirstOrDefault() ?? items[0];
+        int index = Math.Max(0, items.IndexOf(item));
+
+        var source = PresentationSource.FromVisual(this);
+        Matrix toDip = source?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        Point CardCentreDip(BasketItem it)
+        {
+            var iv = _visuals.Values.FirstOrDefault(v => v.Item.Id == it.Id);
+            if (iv == null || !iv.Root.IsVisible) return toDip.Transform(_trayHost.PointToScreen(new Point(TrayW / 2, TrayH / 2)));
+            return toDip.Transform(iv.Root.PointToScreen(new Point(iv.Root.ActualWidth / 2, iv.Root.ActualHeight / 2)));
+        }
+        Rect trayDip = new Rect(toDip.Transform(_trayHost.PointToScreen(new Point(0, 0))), toDip.Transform(_trayHost.PointToScreen(new Point(TrayW, TrayH))));
+
+        var ql = new Preview.QuickLookWindow(items, GetSelectedBasketItems(), index, CardCentreDip(items[index]), trayDip, _styles,
+            open: OpenItem,
+            reveal: it => RevealInExplorer(it.FilePath),
+            onIndexChanged: i => SelectOnly(items[i]),
+            addToTray: path => _store.AddRef(path, "CONVERT"))
+        {
+            Owner = this
+        };
+        _quickLook = ql;
+        ql.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_quickLook, ql)) _quickLook = null;
+            if (IsLoaded && !_isClosingAnimated)
+            {
+                Activate();
+                _listBox.Focus();
+            }
+        };
+        // keep a multi-selection (the Convert bubble can apply to all of it); otherwise select the previewed card
+        if (!GetSelectedBasketItems().Any(i => i.Id == items[index].Id)) SelectOnly(items[index]);
+        ql.Show();
+    }
+
+    private void SelectOnly(BasketItem item)
+    {
+        var iv = _visuals.Values.FirstOrDefault(v => v.Item.Id == item.Id);
+        if (iv == null) return;
+        _listBox.SelectedItems.Clear();
+        iv.Container.IsSelected = true;
+        iv.Container.BringIntoView();
     }
 
     /// <summary>Explorer arguments: select the file, or just open its folder when the file is gone.</summary>
@@ -1544,14 +1689,84 @@ public sealed class DrawerWindow : Window
         return SortMode.Recent;
     }
 
-    private static void SaveSortMode(SortMode mode)
+    private static void SaveSortMode(SortMode mode) => SaveSetting("sort", mode.ToString());
+
+    private static string? LoadSetting(string key)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(DrawerSettingsPath)!);
-            File.WriteAllText(DrawerSettingsPath, System.Text.Json.JsonSerializer.Serialize(new { sort = mode.ToString() }));
+            if (File.Exists(DrawerSettingsPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(DrawerSettingsPath));
+                if (doc.RootElement.TryGetProperty(key, out var v)) return v.GetString();
+            }
         }
         catch { }
+        return null;
+    }
+
+    /// <summary>Writes one key of drawer_settings.json and keeps the others (sort, last tab).</summary>
+    private static void SaveSetting(string key, string value)
+    {
+        try
+        {
+            var all = new Dictionary<string, string>();
+            if (File.Exists(DrawerSettingsPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(DrawerSettingsPath));
+                foreach (var p in doc.RootElement.EnumerateObject())
+                {
+                    if (p.Value.ValueKind == System.Text.Json.JsonValueKind.String) all[p.Name] = p.Value.GetString() ?? "";
+                }
+            }
+            all[key] = value;
+            Directory.CreateDirectory(Path.GetDirectoryName(DrawerSettingsPath)!);
+            File.WriteAllText(DrawerSettingsPath, System.Text.Json.JsonSerializer.Serialize(all));
+        }
+        catch { }
+    }
+
+    // =====================================================================================
+    // Files | Timer tabs
+    // =====================================================================================
+
+    private void ShowTab(bool timerTab, bool save)
+    {
+        if (_timer == null) timerTab = false;
+        _timerTabActive = timerTab;
+        if (_filesTabBtn != null && _timerTabBtn != null)
+        {
+            Pill.SetOn(_filesTabBtn, !timerTab);
+            Pill.SetOn(_timerTabBtn, timerTab);
+        }
+
+        _listBox.Visibility = timerTab ? Visibility.Collapsed : Visibility.Visible;
+        _overlayCanvas.Visibility = timerTab ? Visibility.Collapsed : Visibility.Visible;
+        _emptyPanel.Visibility = !timerTab && _store.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_timerView != null)
+        {
+            _timerView.Visibility = timerTab ? Visibility.Visible : Visibility.Collapsed;
+            _timerView.ModeBar.Visibility = timerTab ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (_toolsPanel != null)
+        {
+            foreach (UIElement c in _toolsPanel.Children)
+            {
+                if (ReferenceEquals(c, _closeBtnRef) || (_timerView != null && ReferenceEquals(c, _timerView.ModeBar))) continue;
+                c.Visibility = timerTab ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
+        UpdateSelectionVisuals();
+        if (save) SaveSetting("tab", timerTab ? "timer" : "files");
+    }
+
+    /// <summary>Green dot on the Timer tab while something is counting.</summary>
+    private void UpdateTimerDot()
+    {
+        if (_timerDot != null && _timer != null)
+        {
+            _timerDot.Visibility = _timer.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private Button CreateDeleteButton(BasketItem item)
@@ -1937,8 +2152,8 @@ public sealed class DrawerWindow : Window
         var panel = new Grid { IsHitTestVisible = false, Margin = new Thickness(4, 2, 4, 4) };
         panel.Children.Add(new Rectangle
         {
-            RadiusX = 14,
-            RadiusY = 14,
+            RadiusX = 8,
+            RadiusY = 8,
             Stroke = B(0x2EFF_FFFF),
             StrokeThickness = 1.5,
             StrokeDashArray = new DoubleCollection { 4, 3 }
@@ -2087,6 +2302,7 @@ public sealed class DrawerWindow : Window
             e.Handled = true;
             return;
         }
+        if (_timerTabActive) ShowTab(false, save: false);
         bool shift = e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey);
         e.Effects = shift && e.AllowedEffects.HasFlag(DragDropEffects.Move) ? DragDropEffects.Move : DragDropEffects.Copy;
         SetDropHighlight(true);
@@ -2128,7 +2344,9 @@ public sealed class DrawerWindow : Window
         }
 
         int selectedCount = _listBox.SelectedItems.Count;
-        _selectionChip.Visibility = selectedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _selectionChip.Visibility = selectedCount > 0 && !_timerTabActive ? Visibility.Visible : Visibility.Collapsed;
+        // the header is tight: the item count makes room for the "n selected" chip, and the Timer tab has no count
+        _headerCountText.Visibility = selectedCount > 0 || _timerTabActive ? Visibility.Collapsed : Visibility.Visible;
         _selectionChipText.Text = $"{selectedCount} selected";
         Tip(_clearBtn, selectedCount > 0 ? "Remove selected" : "Clear tray (pinned items stay)");
         Tip(_dragAllBtn, selectedCount > 0 ? "Hold and drag the selection out" : "Hold and drag all files out");
@@ -2172,6 +2390,16 @@ public sealed class DrawerWindow : Window
 
     private void OnDrawerKeyDown(object sender, KeyEventArgs e)
     {
+        if (_timerTabActive && e.Key != Key.Escape)
+        {
+            // Timer tab: Space starts / pauses, the file shortcuts do nothing here
+            if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None && _timerView != null)
+            {
+                _timerView.ToggleFromKeyboard();
+                e.Handled = true;
+            }
+            return;
+        }
         if (e.Key == Key.Escape)
         {
             if (_isAreaSelecting)

@@ -10,6 +10,8 @@ Built with C# / WPF on .NET 10, with no Electron and no WinForms. It uses about 
 ## Highlights
 
 - **Genie tray:** opens and closes with a macOS-style genie effect that comes out of the pet. Clicking the pet in the middle of the animation reverses it.
+- **Quick Look (`Space`) + Convert:** big preview of a tray item; convert images (PNG, JPG, WebP, BMP, TIFF, GIF, PDF) Office documents (to PDF and more) and PDF to Word / text; resize and compress pictures, copy text from images (OCR), ZIP and extract, one file or the whole selection, all offline.
+- **Timer tab:** Pomodoro, countdown and stopwatch in the tray; while the tray is closed the time left and the file count share one pill above Gengar.
 - **`Alt+Q` anywhere:** opens the tray right under the mouse pointer (configurable in `settings.json`).
 - **Glass shelf:**
   - Thumbnails, colour-coded type badges, and a vertical list view.

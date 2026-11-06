@@ -20,6 +20,7 @@ public partial class App : Application
     private Interop.SingleInstance? _singleInstance; // null for test / tool runs
     private OriginalFileWatcher? _originalWatcher; // null for test / tool runs
     private Interop.GlobalHotkey? _openTrayHotkey; // null for test / tool runs
+    private Timers.TimerService? _timerService;    // null for test / tool runs
     private IngestService? _ingestService;
     private PetWindow? _petWindow;
 
@@ -131,12 +132,13 @@ public partial class App : Application
         // React immediately when a referenced original is renamed, moved or deleted.
         _originalWatcher = new OriginalFileWatcher(_basketStore, Dispatcher);
 
-        _petWindow = new PetWindow(_sessionManager, _basketStore, _ingestService);
+        var settings = AppSettings.Load();
+        _timerService = new Timers.TimerService();
+        _petWindow = new PetWindow(_sessionManager, _basketStore, _ingestService, _timerService, settings.TimerSound);
         MainWindow = _petWindow;
         _petWindow.Show();
 
         // Global shortcut: open the tray under the mouse pointer (settings.json, default Alt+Q)
-        var settings = AppSettings.Load();
         _openTrayHotkey = Interop.GlobalHotkey.TryCreate(settings.OpenTrayHotkey, () => _petWindow?.ToggleDrawerAtCursor())
                           ?? Interop.GlobalHotkey.TryCreate(AppSettings.DefaultOpenTrayHotkey, () => _petWindow?.ToggleDrawerAtCursor());
         if (_openTrayHotkey is { IsRegistered: false })
@@ -164,6 +166,7 @@ public partial class App : Application
         CleanupOnExit();
         _originalWatcher?.Dispose();
         _openTrayHotkey?.Dispose();
+        _timerService?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);
     }
@@ -211,6 +214,7 @@ public partial class App : Application
 
         void AssertCase(string id, string description, bool condition, string detail = "")
         {
+            try { File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "full_test_progress.txt"), $"{DateTime.Now:HH:mm:ss} {id} {(condition ? "PASS" : "FAIL")}" + Environment.NewLine); } catch { }
             if (condition)
             {
                 passed++;
@@ -650,6 +654,7 @@ public partial class App : Application
                 // T24: live watch of originals - rename is followed, delete marks missing, restore clears it
                 {
                     string watchDir = Path.Combine(realExplorerSimDir, "watch");
+                    try { if (Directory.Exists(watchDir)) Directory.Delete(watchDir, true); } catch { } // leftovers of an interrupted run
                     Directory.CreateDirectory(watchDir);
                     string watched = Path.Combine(watchDir, "watched.txt");
                     await File.WriteAllTextAsync(watched, "v1");
@@ -683,6 +688,222 @@ public partial class App : Application
                     AssertCase("T24", "Live watch: rename is followed, delete shows File not found, putting it back clears it",
                         followedRename && markedMissing && restored,
                         $"FollowedRename={followedRename}, MarkedMissing={markedMissing}, Restored={restored}");
+                }
+
+                // T27: Quick Look converter - image formats (offline), options per type, safe output names
+                {
+                    string dir = Path.Combine(Path.GetTempPath(), "poketray_t27_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    try
+                    {
+                        // 40 x 30 PNG with a transparent half
+                        var px = new byte[40 * 30 * 4];
+                        for (int i = 0; i < 40 * 30; i++) { px[i * 4] = 200; px[i * 4 + 1] = 80; px[i * 4 + 2] = 20; px[i * 4 + 3] = (byte)(i % 40 < 20 ? 255 : 0); }
+                        var src = System.Windows.Media.Imaging.BitmapSource.Create(40, 30, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, px, 160);
+                        string png = Path.Combine(dir, "pic.png");
+                        using (var fs = File.Create(png))
+                        {
+                            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(src));
+                            enc.Save(fs);
+                        }
+
+                        bool Starts(string f, params byte[] magic) { var b = File.ReadAllBytes(f); return b.Length >= magic.Length && magic.Select((m, i) => b[i] == m).All(x => x); }
+                        string Conv(string from, string ext) { string o = Preview.FileConverter.UniqueOutputPath(from, ext); Preview.FileConverter.ConvertImage(from, o); return o; }
+
+                        string jpg = Conv(png, ".jpg"), webp = Conv(png, ".webp"), bmp = Conv(png, ".bmp"), tif = Conv(png, ".tiff"), gif = Conv(png, ".gif"), pdf = Conv(png, ".pdf");
+                        bool jpgOk = Starts(jpg, 0xFF, 0xD8);
+                        bool webpOk = Starts(webp, (byte)'R', (byte)'I', (byte)'F', (byte)'F') && System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(webp), 8, 4) == "WEBP";
+                        bool bmpOk = Starts(bmp, (byte)'B', (byte)'M');
+                        bool tifOk = Starts(tif, (byte)'I', (byte)'I', 42, 0) || Starts(tif, (byte)'M', (byte)'M', 0, 42);
+                        bool gifOk = Starts(gif, (byte)'G', (byte)'I', (byte)'F', (byte)'8');
+                        string pdfText = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(pdf));
+                        bool pdfOk = pdfText.StartsWith("%PDF-1.4") && pdfText.Contains("/DCTDecode") && pdfText.Contains("/MediaBox [0 0 30 22.5]") && pdfText.TrimEnd().EndsWith("%%EOF");
+
+                        // WebP back to PNG keeps size and transparency
+                        string back = Conv(webp, ".png");
+                        var round = Preview.FileConverter.LoadImage(back);
+                        var rpx = new byte[40 * 30 * 4];
+                        round.CopyPixels(rpx, 160, 0);
+                        bool roundTrip = round.PixelWidth == 40 && round.PixelHeight == 30 && rpx[3] > 200 && rpx[39 * 4 + 3] < 50;
+                        // JPG has no alpha: the transparent half became white, not black
+                        var jp = Preview.FileConverter.LoadImage(jpg);
+                        var jpx = new byte[40 * 30 * 4];
+                        jp.CopyPixels(jpx, 160, 0);
+                        bool whiteBg = jpx[39 * 4] > 230 && jpx[39 * 4 + 1] > 230 && jpx[39 * 4 + 2] > 230;
+
+                        // never overwrites: a second PNG export gets " (1)"
+                        string again = Preview.FileConverter.UniqueOutputPath(webp, ".png");
+                        bool unique = Path.GetFileName(back) == "pic (1).png" && Path.GetFileName(again) == "pic (2).png" && File.Exists(png);
+
+                        var imgOpts = Preview.FileConverter.GetOptions(png).SelectMany(g => g.Targets).Where(t => t.Op == Preview.ConvertOp.Format).Select(t => t.Ext).ToList(); // format changes only (resize keeps .png)
+                        var docOpts = Preview.FileConverter.GetOptions(Path.Combine(dir, "a.docx")).SelectMany(g => g.Targets).Select(t => t.Ext).ToList();
+                        var pdfOpts = Preview.FileConverter.GetOptions(Path.Combine(dir, "a.pdf")).SelectMany(g => g.Targets).Select(t => t.Ext).ToList();
+                        bool options = !imgOpts.Contains(".png") && imgOpts.Contains(".webp") && imgOpts.Contains(".pdf") &&
+                                       docOpts.Contains(".pdf") && !docOpts.Contains(".docx") && pdfOpts.Contains(".docx") && pdfOpts.Contains(".txt") && !pdfOpts.Contains(".pdf") &&
+                                       Preview.FileConverter.GetOptions(Path.Combine(dir, "a.xyz")).SelectMany(g => g.Targets).Select(t => t.Label).SequenceEqual(new[] { "ZIP" });
+
+                        // PDF -> Word / text (built in): a one-page PDF made by the image exporter has no text layer -> refused;
+                        // line joining re-attaches hyphenated words; all-caps titles count as headings
+                        bool scanRefused = false;
+                        try { Preview.PdfTextConverter.Convert(pdf, Path.Combine(dir, "scan.docx")); } catch (InvalidDataException) { scanRefused = !File.Exists(Path.Combine(dir, "scan.docx")); }
+                        bool joins = Preview.PdfTextConverter.JoinLines(new[] { "kesepa-", "katan bersama", "  ", "PT Odama" }) == "kesepakatan bersama PT Odama";
+                        bool caps = Preview.PdfTextConverter.IsShouting("SURAT KESEPAKATAN BERSAMA") && !Preview.PdfTextConverter.IsShouting("Surat biasa saja di sini");
+                        bool pdfToText = scanRefused && joins && caps;
+
+                        AssertCase("T27", "Quick Look convert: PNG to JPG/WebP/BMP/TIFF/GIF/PDF offline, WebP round trip, white JPG background, no overwrite, options per type",
+                            jpgOk && webpOk && bmpOk && tifOk && gifOk && pdfOk && roundTrip && whiteBg && unique && options && pdfToText,
+                            $"Jpg={jpgOk}, WebP={webpOk}, Bmp={bmpOk}, Tiff={tifOk}, Gif={gifOk}, Pdf={pdfOk}, RoundTrip={roundTrip} ({round.PixelWidth}x{round.PixelHeight} a0={rpx[3]} a39={rpx[39 * 4 + 3]}), WhiteBg={whiteBg}, Unique={unique}, Options={options}, PdfText={pdfToText}");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+
+                // T28: resize / compress, ZIP / extract, batch, OCR (offline)
+                {
+                    string dir = Path.Combine(Path.GetTempPath(), "poketray_t28_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(dir);
+                    try
+                    {
+                        string Save(string name, System.Windows.Media.Imaging.BitmapSource bmp)
+                        {
+                            string f = Path.Combine(dir, name);
+                            using var fs = File.Create(f);
+                            System.Windows.Media.Imaging.BitmapEncoder enc = name.EndsWith(".jpg")
+                                ? new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 95 }
+                                : new System.Windows.Media.Imaging.PngBitmapEncoder();
+                            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                            enc.Save(fs);
+                            return f;
+                        }
+                        // a 400 x 300 photo-like picture and a picture of text
+                        var px = new byte[400 * 300 * 4];
+                        var rnd = new Random(7);
+                        for (int i = 0; i < 400 * 300; i++) { int x = i % 400, y = i / 400; px[i * 4] = (byte)(x * 255 / 400); px[i * 4 + 1] = (byte)(y * 255 / 300); px[i * 4 + 2] = (byte)rnd.Next(256); px[i * 4 + 3] = 255; }
+                        string photo = Save("photo.jpg", System.Windows.Media.Imaging.BitmapSource.Create(400, 300, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, px, 1600));
+
+                        var dv = new System.Windows.Media.DrawingVisual();
+                        using (var dc = dv.RenderOpen())
+                        {
+                            dc.DrawRectangle(System.Windows.Media.Brushes.White, null, new Rect(0, 0, 900, 200));
+                            dc.DrawText(new System.Windows.Media.FormattedText("HELLO POKETRAY 2026", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                                new System.Windows.Media.Typeface("Arial"), 64, System.Windows.Media.Brushes.Black, 1.0), new Point(30, 60));
+                        }
+                        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(900, 200, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                        rtb.Render(dv);
+                        string textPic = Save("words.png", rtb);
+
+                        var opts = Preview.FileConverter.GetOptions(photo).SelectMany(g => g.Targets).ToList();
+                        Preview.ConvertTarget T(string label) => opts.First(t => t.Label == label);
+                        string Run(string src, Preview.ConvertTarget t) => Task.Run(() => Preview.FileConverter.ConvertAsync(src, t)).GetAwaiter().GetResult();
+
+                        string half = Run(photo, T("50%"));
+                        var hb = Preview.FileConverter.LoadImage(half);
+                        bool halfOk = Path.GetFileName(half) == "photo (50%).jpg" && hb.PixelWidth == 200 && hb.PixelHeight == 150;
+                        string big = Run(photo, T("Max 1920 px"));
+                        bool noEnlarge = Preview.FileConverter.LoadImage(big).PixelWidth == 400;
+                        string small = Run(photo, T("Compress"));
+                        bool compressOk = new FileInfo(small).Length < new FileInfo(photo).Length && Path.GetFileName(small) == "photo (small).jpg";
+
+                        // ZIP a file + a folder, extract it again
+                        string sub = Path.Combine(dir, "notes");
+                        Directory.CreateDirectory(sub);
+                        File.WriteAllText(Path.Combine(sub, "a.txt"), "alpha");
+                        var zipped = Task.Run(() => Preview.FileConverter.ConvertManyAsync(new[] { photo, sub }, new Preview.ConvertTarget("ZIP", ".zip", Preview.ConvertEngine.Archive, true))).GetAwaiter().GetResult();
+                        string zip = zipped.Outputs.Single();
+                        bool zipName = Path.GetFileName(zip) == "photo and 1 more.zip" && zipped.Skipped == 0;
+                        var extractT = Preview.FileConverter.GetOptions(zip).SelectMany(g => g.Targets).First(t => t.Op == Preview.ConvertOp.Extract);
+                        string outDir = Run(zip, extractT);
+                        bool extractOk = File.ReadAllText(Path.Combine(outDir, "notes", "a.txt")) == "alpha" && File.Exists(Path.Combine(outDir, "photo.jpg"));
+                        string outDir2 = Run(zip, extractT);
+                        bool extractUnique = Path.GetFileName(outDir2) == "photo and 1 more (1)" && !Directory.Exists(outDir2 + ".part");
+
+                        // batch: PNG for a photo and a text file -> 1 made, 1 skipped
+                        var pngT = opts.First(t => t.Label == "PNG");
+                        var pngs = Task.Run(() => Preview.FileConverter.ConvertManyAsync(new[] { photo, Path.Combine(sub, "a.txt") }, pngT)).GetAwaiter().GetResult();
+                        bool batchOk = pngs.Outputs.Count == 1 && pngs.Skipped == 1 && File.Exists(pngs.Outputs[0]);
+
+                        // OCR (only when Windows has an OCR language)
+                        bool ocrAvailable = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages() != null;
+                        bool ocrOk = !ocrAvailable;
+                        string ocrText = "";
+                        if (ocrAvailable)
+                        {
+                            ocrText = Task.Run(() => Preview.WinPdf.RecognizeImageAsync(textPic)).GetAwaiter().GetResult();
+                            // a "scanned" PDF made of that picture goes through OCR when converted to text
+                            string scan = Run(textPic, Preview.FileConverter.GetOptions(textPic).SelectMany(g => g.Targets).First(t => t.Ext == ".pdf"));
+                            string scanTxt = Path.Combine(dir, "scan.txt");
+                            Task.Run(() => Preview.PdfTextConverter.Convert(scan, scanTxt)).GetAwaiter().GetResult();
+                            ocrOk = ocrText.Contains("HELLO", StringComparison.OrdinalIgnoreCase) && ocrText.Contains("2026") &&
+                                    File.ReadAllText(scanTxt).Contains("POKETRAY", StringComparison.OrdinalIgnoreCase);
+                        }
+
+                        AssertCase("T28", "Quick Look tools: 50% / max-edge resize (no enlarging), compress, ZIP of file + folder, extract (unique folder), batch with skips, OCR of a picture and of a scanned PDF",
+                            halfOk && noEnlarge && compressOk && zipName && extractOk && extractUnique && batchOk && ocrOk,
+                            $"Half={halfOk}, NoEnlarge={noEnlarge}, Compress={compressOk}, ZipName={zipName}, Extract={extractOk}, ExtractUnique={extractUnique}, Batch={batchOk}, Ocr={ocrOk} ({(ocrAvailable ? ocrText.Replace("\n", " / ") : "no OCR language installed")})");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+
+                // T26: timers - Pomodoro phases, countdown, stopwatch, formatting
+                {
+                    var t = new Timers.TimerService(live: false);
+                    var fin = new List<string>();
+                    t.Finished += (title, text) => fin.Add(title + "|" + text);
+
+                    t.Start();
+                    t.Advance(25 * 60 - 1);
+                    bool focusRuns = t.Phase == Timers.PomoPhase.Focus && Math.Abs(t.PomoRemaining - 1) < 0.01 && fin.Count == 0;
+                    t.Advance(1);
+                    bool toShort = t.Phase == Timers.PomoPhase.ShortBreak && t.Round == 1 &&
+                                   Math.Abs(t.PomoRemaining - 300) < 0.01 && fin.Count == 1 && fin[0] == "Focus complete|Short break, 5 min";
+                    t.Advance(300 + 1500); // break ends and the next focus round ends in one big step (sleep / resume)
+                    bool crosses = t.Phase == Timers.PomoPhase.ShortBreak && t.Round == 2 && fin.Count == 3 && fin[1] == "Break over|Focus round 2 of 4";
+
+                    t.Pause();
+                    double before = t.PomoRemaining;
+                    t.Advance(100);
+                    bool pausedStill = Math.Abs(t.PomoRemaining - before) < 0.001 && !t.IsRunning;
+
+                    t.Reset();
+                    for (int i = 0; i < 6; i++) t.Skip(); // f1 s f2 s f3 s f4
+                    bool atRound4 = t.Phase == Timers.PomoPhase.Focus && t.Round == 4;
+                    t.Skip();
+                    bool longBreak = t.Phase == Timers.PomoPhase.LongBreak && Math.Abs(t.PomoRemaining - 900) < 0.01;
+                    t.Skip();
+                    bool wraps = t.Phase == Timers.PomoPhase.Focus && t.Round == 1;
+
+                    t.Reset();
+                    t.SetFocusMinutes(50);
+                    t.Start();
+                    t.Advance(25 * 60);
+                    bool halfWay = Math.Abs(t.Fraction - 0.5) < 0.001 && t.IsActive;
+
+                    fin.Clear();
+                    t.SetMode(Timers.TimerMode.Countdown);
+                    t.SetCountdownMinutes(1);
+                    t.Start();
+                    t.Advance(61);
+                    bool countdown = !t.IsRunning && t.CountdownRemaining == 0 && fin.Count == 1 && fin[0] == "Timer finished|1 min elapsed";
+
+                    t.SetMode(Timers.TimerMode.Stopwatch);
+                    t.Start();
+                    t.Advance(75.4);
+                    bool stopwatch = Math.Abs(t.StopwatchSeconds - 75.4) < 0.001 && t.IsActive;
+                    t.SetMode(Timers.TimerMode.Pomodoro); // switching mode stops what was running
+                    bool modeSwitchStops = !t.IsActive && !t.IsRunning;
+
+                    bool fmt = Timers.TimerService.FormatTime(1500) == "25:00" && Timers.TimerService.FormatTime(3661) == "1:01:01" &&
+                               Timers.TimerService.FormatTime(0.2) == "00:01" && Timers.TimerService.FormatTime(-3) == "00:00";
+
+                    AssertCase("T26", "Timers: Pomodoro phases, long break after 4 rounds, big steps, countdown, stopwatch, formatting",
+                        focusRuns && toShort && crosses && pausedStill && atRound4 && longBreak && wraps && halfWay && countdown && stopwatch && modeSwitchStops && fmt,
+                        $"FocusRuns={focusRuns}, ToShort={toShort}, Crosses={crosses}, Paused={pausedStill}, Round4={atRound4}, Long={longBreak}, Wraps={wraps}, Half={halfWay}, Countdown={countdown}, Stopwatch={stopwatch}, ModeSwitchStops={modeSwitchStops}, Fmt={fmt}");
                 }
 
                 // T25: tray shortcut - parsing and placement under the pointer

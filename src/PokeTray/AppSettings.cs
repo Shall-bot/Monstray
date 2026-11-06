@@ -15,6 +15,9 @@ public sealed class AppSettings
     /// <summary>Global shortcut that opens the tray under the mouse pointer, e.g. "Alt+Q", "Ctrl+Shift+Space".</summary>
     public string OpenTrayHotkey { get; set; } = DefaultOpenTrayHotkey;
 
+    /// <summary>Play the Windows notification sound when a Pomodoro phase or a countdown ends.</summary>
+    public bool TimerSound { get; set; } = true;
+
     public static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "settings.json");
 

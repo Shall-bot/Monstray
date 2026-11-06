@@ -79,8 +79,12 @@ public sealed class PetWindow : Window
     private const double GravityAcceleration = 2.6;
     private const double MaxFallSpeed = 28.0;
 
-    public PetWindow(SessionManager session, BasketStore store, IngestService ingest)
+    private readonly Timers.TimerService? _timer;
+    private Timers.TimerChipWindow? _timerChip;
+
+    public PetWindow(SessionManager session, BasketStore store, IngestService ingest, Timers.TimerService? timer = null, bool timerSound = true)
     {
+        _timer = timer;
         _session = session;
         _store = store;
         _ingest = ingest;
@@ -219,6 +223,21 @@ public sealed class PetWindow : Window
         _store.Changed += OnStoreChanged;
         // The tray may already hold restored items before this window subscribes: draw the badge now.
         OnStoreChanged();
+
+        if (_timer != null)
+        {
+            // Remaining time floats above Gengar while the tray is closed
+            _timerChip = new Timers.TimerChipWindow(_timer, this, () => _isDrawerShown, () => _store.Items.Count, timerSound);
+            Closed += (_, _) => _timerChip?.Close();
+            // While a timer runs, the count moves into the timer pill: hide / show the badge when that flips
+            bool wasActive = false;
+            _timer.Changed += () => Dispatcher.InvokeAsync(() =>
+            {
+                if (_timer.IsActive == wasActive) return;
+                wasActive = _timer.IsActive;
+                UpdateBadgeVisibility(animate: true);
+            });
+        }
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -324,8 +343,9 @@ public sealed class PetWindow : Window
                 {
                     // Only the visible tray counts as "inside"; the window also has transparent
                     // margins for the shadow and the genie funnel that clicks pass through.
+                    // (the tray's Quick Look window counts as part of the tray)
                     var drawerRect = _activeDrawer.GetTrayScreenRectPx();
-                    if (!drawerRect.IsEmpty && !drawerRect.Contains(clickScreenPt))
+                    if (!drawerRect.IsEmpty && !_activeDrawer.ContainsScreenPointPx(clickScreenPt))
                     {
                         BeginCloseDrawer();
                     }
@@ -679,7 +699,8 @@ public sealed class PetWindow : Window
     /// <summary>Badge is visible only when there are items AND the tray is closed.</summary>
     private void UpdateBadgeVisibility(bool animate)
     {
-        bool show = _store.Items.Count > 0 && !_isDrawerShown;
+        // a running timer shows the count inside its pill above the pet instead
+        bool show = _store.Items.Count > 0 && !_isDrawerShown && !(_timer?.IsActive ?? false);
         bool isShown = _countBadge.Visibility == Visibility.Visible && _countBadge.Opacity > 0.01;
         if (!animate)
         {
@@ -757,6 +778,7 @@ public sealed class PetWindow : Window
                 pop.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
             }
             _trayIcon?.UpdateTooltip(count);
+            _timerChip?.Sync();
         });
     }
 
@@ -1031,8 +1053,9 @@ public sealed class PetWindow : Window
     {
         var petRect = new Rect(Left, Top, Width, Height);
         _activeDrawer = new DrawerWindow(_store, petRect, () => _userPaused, SetUserPaused,
-            (data, shift) => _ingest.IngestDropAsync(data, shift), cursorAnchor);
+            (data, shift) => _ingest.IngestDropAsync(data, shift), cursorAnchor, _timer);
         _isDrawerShown = true;
+        _timerChip?.Sync();
         UpdateBadgeVisibility(animate: true); // the tray shows the count itself
         if (_state == PetState.Walk) SetState(PetState.Idle);
         var drawer = _activeDrawer;
@@ -1041,6 +1064,7 @@ public sealed class PetWindow : Window
             if (ReferenceEquals(_closingDrawer, drawer)) _closingDrawer = null;
             if (ReferenceEquals(_activeDrawer, drawer)) _activeDrawer = null;
             _isDrawerShown = _activeDrawer != null || _closingDrawer != null;
+            _timerChip?.Sync();
             UpdateBadgeVisibility(animate: true);
         };
         drawer.Show();
@@ -1065,6 +1089,7 @@ public sealed class PetWindow : Window
         _closingDrawer = null;
         _activeDrawer = drawer;
         _isDrawerShown = true;
+        _timerChip?.Sync();
         UpdateBadgeVisibility(animate: true);
         return true;
     }

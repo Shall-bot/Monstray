@@ -14,6 +14,7 @@ publish/
 
 # Generated test reports & sandboxes
 full_test_report.txt
+full_test_progress.txt
 m0_selftest_report.txt
 _test_sandbox_files/
 
