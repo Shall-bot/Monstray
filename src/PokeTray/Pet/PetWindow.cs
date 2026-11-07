@@ -517,10 +517,12 @@ public sealed class PetWindow : Window
     private void RestoreDesktopPlacement(string reason)
     {
         if (!IsLoaded) return;
-        bool fixedTop = NativeMethods.EnsureTopmost(_hwnd, force: true);
+        // Only touches the z-order when the pet really fell out of the always-on-top band: re-ordering it inside
+        // the band would fight other always-on-top windows (e.g. Grammarly's overlay) and flicker.
+        bool fixedTop = NativeMethods.EnsureTopmost(_hwnd);
+        // New taskbar edge only; the existing gravity glides the pet there (no jump in Top).
         RecalculateTaskbarWalkBounds();
-        if (!_isManualDraggingPet) Top = GetTargetFloorTop();
-        if (fixedTop) LogZOrder($"re-pinned on top after {reason}");
+        LogZOrder(fixedTop ? $"re-pinned on top after {reason}" : $"checked after {reason}: still on top");
     }
 
     /// <summary>Diagnostics for the "pet behind other windows after sign-in" case: %LOCALAPPDATA%\PokeTray\zorder.log</summary>
