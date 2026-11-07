@@ -243,6 +243,14 @@ public sealed class PetWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         ApplyToolWindowStyles();
+        // Explorer (re)creating the taskbar, e.g. right after sign-in when PokéTray starts first, can leave the
+        // pet out of the always-on-top band and with the wrong taskbar position: react to "TaskbarCreated".
+        _hwnd = new WindowInteropHelper(this).Handle;
+        _taskbarCreatedMsg = (int)NativeMethods.RegisterWindowMessage("TaskbarCreated");
+        HwndSource.FromHwnd(_hwnd)?.AddHook(PetWndProc);
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayOrSessionChanged;
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
+        ScheduleStartupPins();
         RecalculateTaskbarWalkBounds();
         LoadUserSettings();
 
@@ -448,6 +456,8 @@ public sealed class PetWindow : Window
     {
         _animTimer.Stop();
         _store.Changed -= OnStoreChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayOrSessionChanged; // static events: unhook or leak
+        Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
         if (_mouseHookId != IntPtr.Zero)
         {
             NativeMethods.UnhookWindowsHookEx(_mouseHookId);
@@ -457,6 +467,73 @@ public sealed class PetWindow : Window
         _closingDrawer?.Close();
         _quickCatchGesture?.Dispose();
         _trayIcon?.Dispose();
+    }
+
+    private IntPtr _hwnd;
+    private int _taskbarCreatedMsg;
+
+    private IntPtr PetWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
+        {
+            Dispatcher.BeginInvoke(() => RestoreDesktopPlacement("taskbar created"), DispatcherPriority.Background);
+        }
+        return IntPtr.Zero;
+    }
+
+    private void OnDisplayOrSessionChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(() => RestoreDesktopPlacement("display changed"), DispatcherPriority.Background);
+
+    private void OnSessionSwitch(object? sender, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.SessionLogon or Microsoft.Win32.SessionSwitchReason.ConsoleConnect)
+        {
+            Dispatcher.BeginInvoke(() => RestoreDesktopPlacement("session " + e.Reason), DispatcherPriority.Background);
+        }
+    }
+
+    /// <summary>
+    /// Started with Windows, PokéTray is often up before Explorer and the other startup apps have finished
+    /// creating their windows, and one of them can push the pet out of the always-on-top band. So only in the
+    /// first minutes after Windows starts, re-pin a few times while the desktop settles (3 s … 2 min after
+    /// launch), then never again; later changes are caught by the TaskbarCreated / display / unlock events.
+    /// </summary>
+    private void ScheduleStartupPins()
+    {
+        if (Environment.TickCount64 > TimeSpan.FromMinutes(10).TotalMilliseconds) return; // not a fresh sign-in
+        int[] afterSeconds = { 3, 10, 30, 60, 120 };
+        int next = 0;
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(afterSeconds[0]) };
+        timer.Tick += (_, _) =>
+        {
+            RestoreDesktopPlacement("startup check " + afterSeconds[next] + " s");
+            if (++next >= afterSeconds.Length) { timer.Stop(); return; }
+            timer.Interval = TimeSpan.FromSeconds(afterSeconds[next] - afterSeconds[next - 1]);
+        };
+        timer.Start();
+    }
+
+    /// <summary>Back on top of other apps, and back on the (possibly moved) taskbar.</summary>
+    private void RestoreDesktopPlacement(string reason)
+    {
+        if (!IsLoaded) return;
+        bool fixedTop = NativeMethods.EnsureTopmost(_hwnd, force: true);
+        RecalculateTaskbarWalkBounds();
+        if (!_isManualDraggingPet) Top = GetTargetFloorTop();
+        if (fixedTop) LogZOrder($"re-pinned on top after {reason}");
+    }
+
+    /// <summary>Diagnostics for the "pet behind other windows after sign-in" case: %LOCALAPPDATA%\PokeTray\zorder.log</summary>
+    private static void LogZOrder(string message)
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokeTray", "zorder.log");
+            var info = new System.IO.FileInfo(path);
+            if (info.Exists && info.Length > 64 * 1024) info.Delete();
+            System.IO.File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message} (Windows up {TimeSpan.FromMilliseconds(Environment.TickCount64).TotalMinutes:0.0} min){Environment.NewLine}");
+        }
+        catch { }
     }
 
     private void ApplyToolWindowStyles()
@@ -504,16 +581,19 @@ public sealed class PetWindow : Window
         if (_fullscreenCheckCounter >= 40)
         {
             _fullscreenCheckCounter = 0;
-            bool fullscreen = NativeMethods.IsFullscreenBusy();
+            bool fullscreen = NativeMethods.IsFullscreenBusy(out string why);
             if (fullscreen && _state != PetState.Sleep && _state != PetState.Catch && _state != PetState.CatchCut)
             {
                 SetState(PetState.Sleep);
                 Visibility = Visibility.Hidden;
+                LogZOrder("hidden: " + why);
                 return;
             }
             else if (!fullscreen && _state == PetState.Sleep)
             {
+                LogZOrder("shown again");
                 Visibility = Visibility.Visible;
+                NativeMethods.EnsureTopmost(_hwnd);
                 SetState(PetState.Idle);
             }
         }

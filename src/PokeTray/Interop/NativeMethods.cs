@@ -75,16 +75,54 @@ internal static class NativeMethods
     [DllImport("shell32.dll")]
     public static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
 
-    public static bool IsFullscreenBusy()
+    public static bool IsFullscreenBusy() => IsFullscreenBusy(out _);
+
+    /// <summary>
+    /// True when the pet should step aside: a Direct3D fullscreen game/video, presentation mode, or a foreground
+    /// window that really covers its whole monitor. Windows' plain "busy" state is not used: invisible full-screen
+    /// overlays (touch keyboard / voice typing host, GPU overlays) trigger it while nothing covers the screen.
+    /// <paramref name="reason"/> says why (for the log).
+    /// </summary>
+    public static bool IsFullscreenBusy(out string reason)
     {
-        if (SHQueryUserNotificationState(out var state) == 0)
+        reason = "";
+        if (SHQueryUserNotificationState(out var state) != 0) return false;
+        if (state is QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN or QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE)
         {
-            return state == QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY ||
-                   state == QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN ||
-                   state == QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE;
+            reason = state.ToString();
+            return true;
         }
-        return false;
+        // Otherwise judge the foreground window itself (browser F11, video players, borderless games…)
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || !GetWindowRect(fg, out RECT r)) return false;
+        var cls = new System.Text.StringBuilder(64);
+        GetClassName(fg, cls, cls.Capacity);
+        string c = cls.ToString();
+        if (c is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;   // desktop / taskbar
+        if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
+
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), ref mi)) return false;
+        bool covers = r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
+                      r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+        if (!covers) return false;   // e.g. a maximised window: the taskbar is still visible, so is the pet
+        GetWindowThreadProcessId(fg, out uint pid);
+        string name = "";
+        try { name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+        reason = $"fullscreen window of {name} ({c})";
+        return true;
     }
+
+    private const int DWMWA_CLOAKED = 14;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
     // Shell_NotifyIconW for zero-WinForms System Tray
     public const uint NIM_ADD = 0x00000000;
@@ -280,6 +318,26 @@ internal static class NativeMethods
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
 
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const int WS_EX_TOPMOST = 0x00000008;
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string lpString);
+
+    /// <summary>
+    /// Puts the window back into the always-on-top band if something took it out (returns true when it had to).
+    /// Never activates it and never moves it above other always-on-top windows when it is still in the band.
+    /// </summary>
+    public static bool EnsureTopmost(IntPtr hwnd, bool force = false)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        bool isTopmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+        if (isTopmost && !force) return false;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return !isTopmost;
+    }
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
 
