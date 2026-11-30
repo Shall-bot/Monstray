@@ -1,6 +1,6 @@
 ﻿# ⚡ Monstray: Project Documentation & System Reference
 
-**Version:** `1.1.0` (glass-dark redesign)
+**Version:** `1.2.0` (Monstray: notes, sticky notes, checklists, low memory)
 **Target Framework:** `.NET 10 LTS (net10.0-windows10.0.19041.0, Windows 10 2004 or later)`
 **Architecture:** Pure WPF + native Win32 interop (no WinForms)
 **Author / Maintainer:** Sal
