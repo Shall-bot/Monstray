@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <title>PokéTray Figma Bridge</title>
+  <title>Monstray Figma Bridge</title>
   <style>
     * {
       box-sizing: border-box;
@@ -157,7 +157,7 @@
 </head>
 <body>
   <div class="header">
-    <span class="header-title">POKÉTRAY BRIDGE 1:1</span>
+    <span class="header-title">MONSTRAY BRIDGE 1:1</span>
     <div class="toolbar">
       <button id="btnAuto" title="Auto 1:1 (Image Asli / SVG / PNG 1x)">AUTO</button>
       <button id="btnPng" title="Paksa PNG 1x">PNG</button>
@@ -211,10 +211,10 @@
       return (len / (1024 * 1024)).toFixed(2) + " MB";
     }
 
-    // Multi-item bundle payload format for PokéTray custom JSON drop or DownloadURL
+    // Multi-item bundle payload format for Monstray custom JSON drop or DownloadURL
     function buildBundlePayload(items) {
       const payload = {
-        type: "poketray-figma-bundle-v1",
+        type: "monstray-figma-bundle-v1",
         items: items.map(it => ({
           fileName: it.fileName,
           mime: it.mime,
@@ -232,8 +232,8 @@
       activeBlobUrls.push(blobUrl);
 
       e.dataTransfer.effectAllowed = "copy";
-      // 1) Set DownloadURL so Chromium creates a virtual file drop (.poketray-bundle.json)
-      e.dataTransfer.setData("DownloadURL", `application/json:selection.poketray-bundle.json:${blobUrl}`);
+      // 1) Set DownloadURL so Chromium creates a virtual file drop (.monstray-bundle.json)
+      e.dataTransfer.setData("DownloadURL", `application/json:selection.monstray-bundle.json:${blobUrl}`);
       // 2) Also set text/plain fallback with JSON bundle so even if DownloadURL is blocked, UnicodeText receives 100% 1:1 bytes!
       e.dataTransfer.setData("text/plain", jsonStr);
     });
@@ -313,7 +313,7 @@
             e.dataTransfer.effectAllowed = "copy";
             // Primary: Chromium DownloadURL (virtual file stream / CF_HDROP)
             e.dataTransfer.setData("DownloadURL", `${item.mime}:${item.fileName}:${fileBlobUrl}`);
-            // Guaranteed Fallback: Single-item PokéTray 1:1 bundle over text/plain
+            // Guaranteed Fallback: Single-item Monstray 1:1 bundle over text/plain
             const fallbackJson = buildBundlePayload([prepared]);
             e.dataTransfer.setData("text/plain", fallbackJson);
           });

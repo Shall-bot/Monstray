@@ -1,4 +1,4 @@
-// PokeTray Figma Bridge - Main Script (1:1 Export)
+// Monstray Figma Bridge - Main Script (1:1 Export)
 figma.showUI(__html__, { width: 320, height: 420, themeColors: true });
 
 function sanitizeFileName(name) {

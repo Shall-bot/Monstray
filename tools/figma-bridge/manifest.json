@@ -1,6 +1,6 @@
 {
-  "name": "PokeTray Figma Bridge",
-  "id": "poketray-figma-bridge-local",
+  "name": "Monstray Figma Bridge",
+  "id": "monstray-figma-bridge-local",
   "api": "1.0.0",
   "main": "code.js",
   "ui": "ui.html",

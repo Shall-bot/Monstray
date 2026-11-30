@@ -1,16 +1,18 @@
-# PokéTray
+# Monstray
 
 A lightweight Windows desktop companion (Shiny Mega Gengar) with a glass "shelf" tray for parking files
 while you work. Drop files on the pet or the tray, then drag them out to wherever they need to go.
 
 Built with C# / WPF on .NET 10, with no Electron and no WinForms. It uses about 30 MB of RAM.
 
-![PokéTray glass tray](docs/img/poketray_tray.png)
+![Monstray glass tray](docs/img/monstray_tray.png)
 
 ## Highlights
 
 - **Genie tray:** opens and closes with a macOS-style genie effect that comes out of the pet. Clicking the pet in the middle of the animation reverses it.
+- **Paste (`Ctrl+V`):** files (copy or cut), screenshots, images, links and text straight from the clipboard into the open tray.
 - **Quick Look (`Space`) + Convert:** big preview of a tray item; convert images (PNG, JPG, WebP, BMP, TIFF, GIF, PDF) Office documents (to PDF and more) and PDF to Word / text; resize and compress pictures, copy text from images (OCR), ZIP and extract, one file or the whole selection, all offline.
+- **Notes, checklists and sticky notes:** a Notes tab that keeps notes (with tick-off checklists) until you delete them; drag one out and it becomes an always-on-top sticky note you can type in. Text files can also be edited right in Quick Look (`E`, `Ctrl+S`).
 - **Timer tab:** Pomodoro, countdown and stopwatch in the tray; while the tray is closed the time left and the file count share one pill above Gengar.
 - **`Alt+Q` anywhere:** opens the tray right under the mouse pointer (configurable in `settings.json`).
 - **Glass shelf:**
@@ -32,21 +34,21 @@ See the [user guide](docs/DOCUMENTATION.md#3-user-guide) for every gesture and s
 Requires Windows 10 (19041+) or Windows 11 and the .NET 10 SDK.
 
 ```powershell
-dotnet build src\PokeTray -c Release
-dotnet run --project src\PokeTray -c Release              # run the app
-dotnet run --project src\PokeTray -c Release -- --full-test # automated verification suite (18 tests)
+dotnet build src\Monstray -c Release
+dotnet run --project src\Monstray -c Release              # run the app
+dotnet run --project src\Monstray -c Release -- --full-test # automated verification suite (18 tests)
 ```
 
 Publish a standalone build outside the repo:
 
 ```powershell
-dotnet publish src\PokeTray -c Release -r win-x64 --self-contained false -o ..\publish
+dotnet publish src\Monstray -c Release -r win-x64 --self-contained false -o ..\publish
 ```
 
 ## Repository layout
 
 | Path | What |
 |---|---|
-| `src/PokeTray/` | The WPF application |
+| `src/Monstray/` | The WPF application |
 | `docs/` | Full documentation ([DOCUMENTATION.md](docs/DOCUMENTATION.md)) and images |
-| `tools/figma-bridge/` | Figma plugin that streams frames into PokéTray |
+| `tools/figma-bridge/` | Figma plugin that streams frames into Monstray |

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monstray Guide</title>
+<style>
+  :root { --bg:#16161a; --panel:#222227; --line:#ffffff1f; --text:#f5f5f7; --muted:#a1a1aa; --accent:#0a84ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.65 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:40px 20px 80px; }
+  h1 { font-size:30px; margin:0 0 4px; }
+  h2 { font-size:20px; margin:40px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
+  h3 { font-size:16px; margin:22px 0 6px; }
+  p, li { color:#dcdce2; }
+  .lead { color:var(--muted); margin:0 0 20px; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 18px; margin:14px 0; }
+  .box.tip { border-color:#0a84ff66; }
+  table { width:100%; border-collapse:collapse; margin:10px 0 16px; font-size:14px; }
+  th, td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  kbd { font:600 12px "Segoe UI",sans-serif; background:#ffffff1f; border:1px solid #ffffff2e; border-bottom-width:2px; border-radius:5px; padding:1px 6px; color:#fff; white-space:nowrap; }
+  code { font-family:"Cascadia Mono",Consolas,monospace; font-size:13px; background:#ffffff14; border-radius:4px; padding:1px 5px; }
+  ol li, ul li { margin:4px 0; }
+  nav { display:flex; flex-wrap:wrap; gap:8px; margin:18px 0 6px; }
+  nav a { color:var(--text); text-decoration:none; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:4px 10px; font-size:13px; }
+  nav a:hover { border-color:var(--accent); }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Monstray Guide</h1>
+  <p class="lead">A little Gengar walks along your taskbar and carries a tray: a temporary basket for files. Drop files in, drag them out wherever you need them. It also has Quick Look, file conversion and a Pomodoro timer. Everything runs on your own PC, offline.</p>
+
+  <nav>
+    <a href="#install">Install</a><a href="#tray">Open the tray</a><a href="#add">Add files</a>
+    <a href="#items">Manage files</a><a href="#quicklook">Quick Look &amp; Convert</a><a href="#timer">Timer</a>
+    <a href="#menu">Gengar's menu</a><a href="#settings">Settings</a><a href="#uninstall">Uninstall</a><a href="#help">Troubleshooting</a>
+  </nav>
+
+  <h2 id="install">1. Install</h2>
+  <h3>Pick the right download</h3>
+  <p>Check your processor in <b>Settings → System → About → System type</b>.</p>
+  <table>
+    <tr><th>It says</th><th>Use</th></tr>
+    <tr><td>x64-based processor (Intel / AMD, almost every PC)</td><td><code>Monstray-…-win-x64.zip</code></td></tr>
+    <tr><td>ARM-based processor (Snapdragon laptops)</td><td><code>Monstray-…-win-arm64.zip</code></td></tr>
+  </table>
+  <p>Requires Windows 11, or Windows 10 version 2004 or later. Nothing else to install: .NET and every library are inside <code>Monstray.exe</code>.</p>
+
+  <h3>Steps</h3>
+  <ol>
+    <li>Right-click the ZIP → <b>Extract All…</b>, ideally to a folder that stays put, e.g. <code>Documents\Monstray</code>. Don't run it from inside the ZIP.</li>
+    <li>Open <code>Monstray.exe</code>.</li>
+    <li>If a blue <b>"Windows protected your PC"</b> screen appears, click <b>More info → Run anyway</b>. It shows because the app isn't code-signed, and only once.</li>
+    <li>Gengar appears above the taskbar. Done!</li>
+  </ol>
+  <div class="box tip">Monstray starts with Windows from then on. Turn it off with right-click on Gengar → <b>Start with Windows</b>. If you move the folder, open the exe once from the new place so auto-start follows it.</div>
+
+  <h2 id="tray">2. Open and close the tray</h2>
+  <table>
+    <tr><th>How</th><th>Result</th></tr>
+    <tr><td>Click Gengar</td><td>The tray pours out of Gengar with a genie effect</td></tr>
+    <tr><td><kbd>Alt</kbd>+<kbd>Q</kbd> (from anywhere)</td><td>The tray opens right under the mouse pointer. Press again to close</td></tr>
+    <tr><td>Click Gengar again, the PokéBall in the tray's corner, <kbd>Esc</kbd>, or anywhere outside</td><td>The tray goes back into Gengar</td></tr>
+  </table>
+  <p>The tray has two tabs, <b>Files</b> and <b>Timer</b>. Press <kbd>Tab</kbd> to switch.</p>
+
+  <h2 id="add">3. Add files</h2>
+  <ul>
+    <li><b>Drag and drop</b> onto Gengar or onto the open tray.</li>
+    <li><b>Hold <kbd>Shift</kbd> while dropping</b> to keep it as a <b>Cut</b> (dashed orange outline): the original file is moved only when you drag it out of the tray.</li>
+    <li><b>Quick-Catch:</b> while dragging a file anywhere, press <kbd>C</kbd> to catch it without going to Gengar, or <kbd>X</kbd> to catch it as a Cut.</li>
+    <li><b>Paste:</b> open the tray and press <kbd>Ctrl</kbd>+<kbd>V</kbd>. Files copied in Explorer come in normally, files cut with <kbd>Ctrl</kbd>+<kbd>X</kbd> come in as Cut, screenshots (<kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) and images become PNGs, links and text become files.</li>
+  </ul>
+  <div class="box">Files from Explorer are <b>not copied</b>: the tray only remembers where the original is. Rename the original and the card follows; delete or move it and the card dims to "File not found".</div>
+
+  <h2 id="items">4. Manage files in the tray</h2>
+  <table>
+    <tr><th>To</th><th>Do</th></tr>
+    <tr><td>Take a file out</td><td>Drag its card into a folder, an email, a chat… To take everything, hold and drag the <b>↗</b> button</td></tr>
+    <tr><td>Open a file</td><td>Double-click, or select and press <kbd>Enter</kbd></td></tr>
+    <tr><td>Select several</td><td><kbd>Ctrl</kbd>/<kbd>Shift</kbd>+click, drag a box on empty space, or <kbd>Ctrl</kbd>+<kbd>A</kbd></td></tr>
+    <tr><td>Remove from the tray</td><td>The <b>✕</b> on a card, or <kbd>Delete</kbd>. The trash button empties the tray (pinned files stay)</td></tr>
+    <tr><td>Undo</td><td><b>Undo</b> in the notification, or <kbd>Ctrl</kbd>+<kbd>Z</kbd></td></tr>
+    <tr><td>Pin (always first)</td><td>The pin in a card's corner, or press <kbd>P</kbd></td></tr>
+    <tr><td>Sort</td><td>The <b>⇅</b> button: newest, name, size or type</td></tr>
+    <tr><td>View</td><td>Grid or List, at the left of the toolbar</td></tr>
+    <tr><td>More</td><td>Right-click a card: Open, Quick Look, Show in folder, Copy path, Pin, Remove</td></tr>
+  </table>
+  <p class="muted">Removing a card from the tray never deletes the original file.</p>
+
+  <h2 id="quicklook">5. Quick Look and Convert</h2>
+  <p>Select a card and press <kbd>Space</kbd> for a large preview. <kbd>←</kbd> <kbd>→</kbd> browse, <kbd>Enter</kbd> opens, <kbd>Space</kbd>/<kbd>Esc</kbd> close.</p>
+  <table>
+    <tr><th>File</th><th>In the preview</th></tr>
+    <tr><td>Pictures</td><td>Mouse wheel zooms where the pointer is, drag to move around, double-click for 250 % / fit, <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></td></tr>
+    <tr><td>PDF, Word, Excel, PowerPoint</td><td>The real pages, with the same zoom. <kbd>↑</kbd> <kbd>↓</kbd> (or the arrows at the bottom) change page. Office files need Office; the first preview takes a few seconds, later ones are instant</td></tr>
+    <tr><td>Video and audio</td><td>Plays right away. Click the picture or <kbd>K</kbd> to pause, drag the bar to jump, <kbd>J</kbd> / <kbd>L</kbd> for −/+ 5 s, <kbd>M</kbd> to mute</td></tr>
+    <tr><td>Text and code</td><td><kbd>Ctrl</kbd>+wheel or <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> change the text size. <b>Edit</b> (or <kbd>E</kbd>, or a double-click) lets you change the file: <kbd>Ctrl</kbd>+<kbd>S</kbd> saves, <kbd>Esc</kbd> discards. It is saved to the real file, in the same format</td></tr>
+    <tr><td>ZIP, folders</td><td>The list of what's inside</td></tr>
+  </table>
+  <p><b>Convert ▾</b> changes the file type. The result is saved next to the original (never over it) and added to the tray.</p>
+  <table>
+    <tr><th>From</th><th>To</th></tr>
+    <tr><td>Pictures / photos</td><td>PNG, JPG, WebP, BMP, TIFF, GIF, PDF, Text (reads the words in the picture)</td></tr>
+    <tr><td>PDF</td><td>Word, Text</td></tr>
+    <tr><td>Word, Excel, PowerPoint, text / code files</td><td>PDF and other document formats <span class="muted">(needs Microsoft Office or WPS)</span></td></tr>
+    <tr><td>Video</td><td>MP4, WMV, or just the sound (MP3, M4A, WAV)</td></tr>
+    <tr><td>Audio</td><td>MP3, M4A, WAV, WMA</td></tr>
+    <tr><td>Any file / folder</td><td>ZIP. A ZIP can be <i>extracted</i></td></tr>
+  </table>
+  <p>With several cards selected, choose <b>All N selected</b> above the formats to convert them all at once.</p>
+
+  <h2 id="timer">6. Timer</h2>
+  <p>Open the tray and pick the <b>Timer</b> tab (or press <kbd>Tab</kbd>).</p>
+  <ul>
+    <li><b>Pomodoro:</b> 15/25/50-minute focus, 5-minute break, a 15-minute long break after 4 rounds.</li>
+    <li><b>Timer:</b> countdown (1/5/10/30 minutes, or − and + to adjust).</li>
+    <li><b>Stopwatch.</b></li>
+  </ul>
+  <p><kbd>Space</kbd> starts or pauses. With the tray closed, the time left shows above Gengar together with the file count. When time is up you get a message and the notification sound.</p>
+
+  <h2 id="notes">6a. Notes and sticky notes</h2>
+  <p>The <b>Notes</b> tab (<kbd>Tab</kbd> again, or <kbd>Ctrl</kbd>+<kbd>N</kbd> for a new note) keeps notes until you delete them, even after a restart or <b>Clear tray</b>. The first line is the title. Typing saves by itself.</p>
+  <ul>
+    <li><b>Find:</b> type in <b>Search</b> above the list. Pinned notes are listed first.</li>
+    <li><b>Checklists:</b> <b>New list</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>) starts one, or type <code>[]</code> and a space at the start of a line in any note. <kbd>Enter</kbd> adds the next item, <kbd>Enter</kbd> on an empty item goes back to normal text, click the circle to tick an item off. Works on sticky notes too, and the list shows how many are done.</li>
+    <li><b>Sticky notes:</b> drag a note out of the list onto the desktop. To take out several at once, <kbd>Ctrl</kbd>+click (or <kbd>Shift</kbd>+click) them first, then drag one of them, or press <b>Put on desktop</b>. They stay on top of other windows and you can type in them. Point at one to see its buttons: the dot changes its colour, <span class="muted">−</span> folds it to its title, <span class="muted">↩</span> puts it back in the tray. Drag the top to move it, any edge or corner to resize it, double-click the title to rename it. Sticky notes come back where you left them.</li>
+    <li>In the corner of a note: pin it to the top, put it on the desktop, copy the text, and <b>···</b> for Add to Files as .txt (to drag into other apps), Colour and Delete (it goes to the Recycle Bin).</li>
+  </ul>
+
+  <h2 id="menu">7. Gengar's menu (right-click)</h2>
+  <table>
+    <tr><td><b>Open / Close tray</b></td><td>Opens or closes the tray</td></tr>
+    <tr><td><b>Pause pet</b></td><td>Gengar stops walking</td></tr>
+    <tr><td><b>Hide Gengar</b></td><td>No pet on the taskbar. The tray then opens right at the mouse pointer (click the Monstray icon in the taskbar corner, or <kbd>Alt</kbd>+<kbd>Q</kbd>). It also closes into the mouse pointer. Catching files with drag + <kbd>C</kbd> shows a small “+3 caught” bubble at the mouse. Bring him back with <b>Show Gengar</b> in the tray icon's right-click menu</td></tr>
+    <tr><td><b>Gengar color</b></td><td>Shiny (grey-blue) or Classic (purple)</td></tr>
+    <tr><td><b>Pet position…</b></td><td>Gengar's height above the taskbar (arrows, a typed value, or <kbd>↑</kbd> <kbd>↓</kbd>)</td></tr>
+    <tr><td><b>Low animation</b></td><td>Short, light animations. Good for slower PCs or laptops on battery</td></tr>
+    <tr><td><b>Start with Windows</b></td><td>Start automatically when you sign in</td></tr>
+    <tr><td><b>Quit</b></td><td>Closes Monstray. The tray's contents are kept for next time</td></tr>
+  </table>
+  <p class="muted">Gengar steps aside while you play a game, watch a fullscreen video or present, and comes back afterwards.</p>
+
+  <h2 id="settings">8. Advanced settings (optional)</h2>
+  <p>Press <kbd>Win</kbd>+<kbd>R</kbd>, type <code>%LOCALAPPDATA%\Monstray</code>, and edit <code>settings.json</code> with Notepad. Then Quit and reopen Monstray.</p>
+  <table>
+    <tr><th>Entry</th><th>Effect</th></tr>
+    <tr><td><code>"openTrayHotkey": "Alt+Q"</code></td><td>Change the shortcut, e.g. <code>"Ctrl+Shift+Space"</code></td></tr>
+    <tr><td><code>"timerSound": false</code></td><td>No sound when a timer ends</td></tr>
+    <tr><td><code>"gpuRendering": true</code></td><td>Draw with the GPU (uses more memory; usually not needed)</td></tr>
+  </table>
+
+  <h2 id="uninstall">9. Uninstall</h2>
+  <ol>
+    <li>Right-click Gengar → turn off <b>Start with Windows</b> → <b>Quit</b>.</li>
+    <li>Delete the folder that holds <code>Monstray.exe</code>.</li>
+    <li>Optional: delete <code>%LOCALAPPDATA%\Monstray</code> (settings and the tray's list). Your own files are not there and are not touched.</li>
+  </ol>
+
+  <h2 id="help">10. Troubleshooting</h2>
+  <h3>It won't open: "Windows protected your PC"</h3>
+  <p>Click <b>More info → Run anyway</b>. No such button? Right-click <code>Monstray.exe</code> → <b>Properties</b> → tick <b>Unblock</b> → OK.</p>
+  <h3><kbd>Alt</kbd>+<kbd>Q</kbd> does nothing</h3>
+  <p>Another app already uses it. Pick a different shortcut in <code>settings.json</code> (section 8).</p>
+  <h3>Document conversions are greyed out</h3>
+  <p>Word, Excel and PowerPoint conversions need Microsoft Office or WPS installed. Pictures, PDF to text, video, audio and ZIP work without Office.</p>
+  <h3>A WebM / HEVC video won't convert</h3>
+  <p>Install <b>Web Media Extensions</b> or <b>HEVC Video Extensions</b> from the Microsoft Store. "This video has no sound to extract" means the video really has no sound.</p>
+  <h3>"Text (OCR)" fails</h3>
+  <p>Windows needs a language with text recognition: <b>Settings → Time &amp; language → Language &amp; region</b>. English is on every Windows 11 install.</p>
+  <h3>Gengar disappeared</h3>
+  <p>Usually a fullscreen app is open; Gengar returns when it leaves fullscreen. Still gone? Right-click the PokéBall icon next to the clock (notification area) for the menu.</p>
+  <h3>It feels heavy or choppy</h3>
+  <p>Turn on <b>Low animation</b> in Gengar's right-click menu. Monstray normally uses about 35–70 MB of memory.</p>
+
+  <p class="muted" style="margin-top:40px">Monstray · everything runs on your PC: no account, no internet, no data sent anywhere.</p>
+</main>
+</body>
+</html>
