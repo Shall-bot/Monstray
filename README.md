@@ -6,7 +6,7 @@ Pomodoro timer. Everything runs offline.
 
 ![Monstray demo: files dropped on Gengar, the tray opening, a note pulled out as a sticky note](docs/img/readme_demo.gif)
 
-**[Download for Windows](https://github.com/Shall-bot/PokeTray/releases/latest)** · unzip and run `Monstray.exe`,
+**[Download for Windows](https://github.com/Shall-bot/Monstray/releases/latest)** · unzip and run `Monstray.exe`,
 nothing to install · Windows 10 (2004) or later
 
 | Files | Notes and checklists |
