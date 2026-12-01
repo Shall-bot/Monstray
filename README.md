@@ -86,5 +86,8 @@ in the pictures.
 
 ---
 
+The code is released under the [MIT License](LICENSE). The Gengar sprites and Poké Ball imagery are not
+covered by it.
+
 A personal, non-commercial fan project, formerly called PokéTray. Not affiliated with Nintendo, Game Freak or
 The Pokémon Company; Pokémon and Gengar are trademarks of their respective owners.
