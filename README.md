@@ -1,54 +1,90 @@
 # Monstray
 
-A lightweight Windows desktop companion (Shiny Mega Gengar) with a glass "shelf" tray for parking files
-while you work. Drop files on the pet or the tray, then drag them out to wherever they need to go.
+A desktop pet for Windows that carries your stuff. Gengar walks along the taskbar; drop files on him and they
+land in a glass tray that opens out of him with a genie effect. The tray also holds notes, checklists and a
+Pomodoro timer. Everything runs offline.
 
-Built with C# / WPF on .NET 10, with no Electron and no WinForms. It uses about 30 MB of RAM.
+![Monstray demo: files dropped on Gengar, the tray opening, a note pulled out as a sticky note](docs/img/readme_demo.gif)
 
-![Monstray glass tray](docs/img/monstray_tray.png)
+**[Download for Windows](https://github.com/Shall-bot/PokeTray/releases/latest)** · unzip and run `Monstray.exe`,
+nothing to install · Windows 10 (2004) or later
 
-## Highlights
+| Files | Notes and checklists |
+|---|---|
+| ![Tray with image thumbnails and a zip file](docs/img/readme_tray.png) | ![Notes tab with a launch checklist](docs/img/readme_notes.png) |
+| **Sticky notes on the desktop** | **Pomodoro timer** |
+| ![Two sticky notes above the taskbar](docs/img/readme_sticky.png) | ![Timer tab counting down a 25 minute focus round](docs/img/readme_timer.png) |
 
-- **Genie tray:** opens and closes with a macOS-style genie effect that comes out of the pet. Clicking the pet in the middle of the animation reverses it.
-- **Paste (`Ctrl+V`):** files (copy or cut), screenshots, images, links and text straight from the clipboard into the open tray.
-- **Quick Look (`Space`) + Convert:** big preview of a tray item; convert images (PNG, JPG, WebP, BMP, TIFF, GIF, PDF) Office documents (to PDF and more) and PDF to Word / text; resize and compress pictures, copy text from images (OCR), ZIP and extract, one file or the whole selection, all offline.
-- **Notes, checklists and sticky notes:** a Notes tab that keeps notes (with tick-off checklists) until you delete them; drag one out and it becomes an always-on-top sticky note you can type in. Text files can also be edited right in Quick Look (`E`, `Ctrl+S`).
-- **Timer tab:** Pomodoro, countdown and stopwatch in the tray; while the tray is closed the time left and the file count share one pill above Gengar.
-- **`Alt+Q` anywhere:** opens the tray right under the mouse pointer (configurable in `settings.json`).
-- **Glass shelf:**
-  - Thumbnails, colour-coded type badges, and a vertical list view.
-  - Marquee selection.
-  - Hover ✕ to remove a file, with Undo after clearing.
-  - Pin items to keep them at the front and out of "Clear tray"; sort by recent, name, size or type.
-  - Right-click a card to open it, show it in its folder, copy its path, pin or remove it.
-- **Drop anywhere:**
-  - Drop files on the pet or on the tray: Explorer files, Figma/7-Zip/Outlook virtual files, images, URLs and text.
-  - **Quick-Catch:** while dragging, press `C` to catch the files, or `X` to catch them as a Cut.
-- **Drag out:** drag one file, a selection, or everything into any app. Cut items move the original file.
-- **Survives restarts:** tray contents are kept across quit, update, reboot and crashes.
+## What it does
 
-See the [user guide](docs/DOCUMENTATION.md#3-user-guide) for every gesture and shortcut.
+- **Parks files while you work.** Drop files, images, links or text on the pet or the tray, or paste with
+  `Ctrl+V`. Drag them back out into any app. While dragging files anywhere, press `C` to catch them (`X` to
+  catch them as a cut).
+- **Opens with a genie effect** out of the pet, or at the mouse pointer with `Alt+Q`. Clicking the pet halfway
+  reverses it.
+- **Quick Look (`Space`)** previews pictures, real PDF and Office pages, video and audio, and edits text files in
+  place without changing their encoding or line endings.
+- **Converts offline:** images between PNG, JPG, WebP, BMP, TIFF, GIF and PDF; PDF to Word or text; OCR; resize,
+  compress, zip and unzip.
+- **Notes** with search, pins and checklists (type `[]` to start one). Drag one or several out of the tray and
+  they become always-on-top sticky notes you can type in and resize.
+- **Timer tab** with Pomodoro, countdown and stopwatch. When the tray is closed, the time left sits above the pet.
+- **Remembers everything** across restarts, updates and crashes. The pet can be hidden if you only want the tray.
 
-## Quick start
+The [user guide](docs/DOCUMENTATION.md#3-user-guide) lists every gesture and shortcut.
 
-Requires Windows 10 (19041+) or Windows 11 and the .NET 10 SDK.
+## How it's built
+
+C# and WPF on .NET 10, no Electron or WinForms. A few parts that took the most work:
+
+- **Genie animation.** The tray is rendered to a bitmap at the window's DPI and cut into 2-pixel slices, each
+  bent along a sine-shaped funnel into the pet. One progress value drives the whole effect, so it can reverse
+  mid-way without a jump, and the last frame matches the live tray pixel for pixel.
+  ([details](docs/DOCUMENTATION.md#43-genie-animation))
+- **Drop handling that accepts almost anything:** Explorer files (copy or cut), virtual files from Figma,
+  7-Zip or Outlook, image streams, browser links and plain text. Quick-Catch uses low-level keyboard and
+  mouse hooks to grab files mid-drag. ([details](docs/DOCUMENTATION.md#44-universal-drop-ingest-5-priorities-dropingestservicecs))
+- **Staying on top without polling.** A foreground-change hook re-asserts the pet's z-order only when another
+  window actually moved above it.
+- **Memory.** The private working set in the background went from about 41 MB to 17–19 MB with no change to
+  the animation: small paced gen-0 collections, trimming at quiet moments, and sprite frames stored in the
+  pixel format WPF draws with. ([measurements](docs/DOCUMENTATION.md#7-performance-notes))
+- **Offline conversions** with PdfPig, Open XML SDK, SkiaSharp and the built-in Windows PDF and OCR APIs.
+  Office conversions use Word, Excel or PowerPoint when they are installed.
+- **Notes are plain files**: one `.txt` per note plus `notes.json` for pins, colours and window positions,
+  written atomically.
+- **A self-check suite** (`--full-test`) drives the real windows through 36 scenarios, from drag-and-drop
+  formats to sticky-note resizing and text encodings.
+
+## Build from source
+
+Needs Windows 10 (19041+) or 11 and the .NET 10 SDK.
 
 ```powershell
-dotnet build src\Monstray -c Release
-dotnet run --project src\Monstray -c Release              # run the app
-dotnet run --project src\Monstray -c Release -- --full-test # automated verification suite (18 tests)
+dotnet run --project src\Monstray -c Release                 # run the app
+dotnet run --project src\Monstray -c Release -- --full-test  # verification suite (36 tests)
 ```
 
-Publish a standalone build outside the repo:
+Self-contained single-file release build:
 
 ```powershell
-dotnet publish src\Monstray -c Release -r win-x64 --self-contained false -o ..\publish
+dotnet publish src\Monstray -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o ..\release\win-x64
 ```
+
+The screenshots and GIF above are generated by [`tools/readme-media`](tools/readme-media/make.ps1). It drives the
+real windows with sample files and draws them over a generated wallpaper, so nothing from your own desktop ends up
+in the pictures.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
 | `src/Monstray/` | The WPF application |
-| `docs/` | Full documentation ([DOCUMENTATION.md](docs/DOCUMENTATION.md)) and images |
+| `docs/` | [Documentation](docs/DOCUMENTATION.md), the user guide shipped with releases, images |
+| `tools/readme-media/` | Renders the README screenshots and demo GIF |
 | `tools/figma-bridge/` | Figma plugin that streams frames into Monstray |
+
+---
+
+A personal, non-commercial fan project, formerly called PokéTray. Not affiliated with Nintendo, Game Freak or
+The Pokémon Company; Pokémon and Gengar are trademarks of their respective owners.
